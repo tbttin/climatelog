@@ -3,199 +3,204 @@
 #include <assert.h>
 #include "registry.h"
 
-static void test_lifecycle(void) {
+enum {
+	OUT_BUF_LEN = 128,
+	TINY_BUF_LEN = 4,
+	STR_MAX_LEN = 64
+};
+
+static void test_create_and_destroy(void) {
 	struct entity_registry *reg = NULL;
 
-	assert(reg_create(NULL, 10, 10) == REG_ERR_INVALID_ARG);
+	assert(reg_create(NULL, 10, 10) == REG_ERR_NULL_PTR);
 	assert(reg_create(&reg, 0, 10) == REG_ERR_INVALID_ARG);
 	assert(reg_create(&reg, 10, 0) == REG_ERR_INVALID_ARG);
 
-	assert(reg_create(&reg, 64, 32) == REG_SUCCESS);
+	assert(reg_create(&reg, 1000, 1000) == REG_OK);
 	assert(reg != NULL);
 
 	reg_destroy(reg);
 	reg_destroy(NULL);
 }
 
-static void test_locations_set_get_and_overwrite(void) {
+static void test_locations_set_get_and_ignore_duplicate(void) {
 	struct entity_registry *reg = NULL;
-	assert(reg_create(&reg, 64, 100) == REG_SUCCESS);
+	assert(reg_create(&reg, 100, 1000) == REG_OK);
 
-	char buf[128] = { 0 };
-	assert(reg_get_loc(reg, 1, buf, sizeof(buf)) == REG_ERR_NOT_FOUND);
+	char out[OUT_BUF_LEN] = { 0 };
 
-	/* ID 80 exceeds initial 64-byte capacity (32 elements), forcing expansion */
-	assert(reg_set_loc(reg, 1, "ROOM_A") == REG_SUCCESS);
-	assert(reg_set_loc(reg, 80, "SERVER_ROOM") == REG_SUCCESS);
+	/* Null and ID 0 checks */
+	assert(reg_set_loc(NULL, 1, "ROOM_A") == REG_ERR_NULL_PTR);
+	assert(reg_set_loc(reg, 0, "ROOM_A") == REG_ERR_INVALID_ID);
 
-	assert(reg_get_loc(reg, 1, buf, sizeof(buf)) == REG_SUCCESS);
-	assert(strcmp(buf, "ROOM_A") == 0);
+	assert(reg_get_loc(NULL, 1, out, sizeof(out)) == REG_ERR_NULL_PTR);
+	assert(reg_get_loc(reg, 1, NULL, sizeof(out)) == REG_ERR_NULL_PTR);
+	assert(reg_get_loc(reg, 0, out, sizeof(out)) == REG_ERR_INVALID_ID);
 
-	assert(reg_get_loc(reg, 80, buf, sizeof(buf)) == REG_SUCCESS);
-	assert(strcmp(buf, "SERVER_ROOM") == 0);
+	/* Empty slot in initial allocation vs unallocated slot beyond 1024 bytes */
+	assert(reg_get_loc(reg, 1, out, sizeof(out)) == REG_ERR_NOT_FOUND);
+	assert(reg_get_loc(reg, 600, out, sizeof(out)) == REG_BUF_ERR_UNALLOCATED);
 
-	/* Unassigned index inside expanded range must report REG_ERR_NOT_FOUND */
-	assert(reg_get_loc(reg, 42, buf, sizeof(buf)) == REG_ERR_NOT_FOUND);
+	/* Set and get within initial 1024-byte buffer (ID 1) */
+	assert(reg_set_loc(reg, 1, "ROOM_A") == REG_OK);
+	assert(reg_get_loc(reg, 1, out, sizeof(out)) == REG_OK);
+	assert(strcmp(out, "ROOM_A") == 0);
 
-	/* Overwrite existing location ID */
-	assert(reg_set_loc(reg, 1, "LOBBY") == REG_SUCCESS);
-	assert(reg_get_loc(reg, 1, buf, sizeof(buf)) == REG_SUCCESS);
-	assert(strcmp(buf, "LOBBY") == 0);
+	/* Setting existing ID 1 is ignored (keeps "ROOM_A") */
+	assert(reg_set_loc(reg, 1, "LOBBY") == REG_OK);
+	assert(reg_get_loc(reg, 1, out, sizeof(out)) == REG_OK);
+	assert(strcmp(out, "ROOM_A") == 0);
 
-	/* Destination buffer too small for string + null terminator */
-	char tiny[4] = { 0 };
-	assert(reg_get_loc(reg, 1, tiny, sizeof(tiny)) == REG_ERR_INVALID_ARG);
+	/* Set and get beyond initial 1024-byte buffer triggers expansion (ID 600) */
+	assert(reg_set_loc(reg, 600, "SERVER_ROOM") == REG_OK);
+	assert(reg_get_loc(reg, 600, out, sizeof(out)) == REG_OK);
+	assert(strcmp(out, "SERVER_ROOM") == 0);
+
+	/* Unassigned slot inside expanded range returns REG_ERR_NOT_FOUND */
+	assert(reg_get_loc(reg, 550, out, sizeof(out)) == REG_ERR_NOT_FOUND);
+
+	/* Destination buffer too small */
+	char tiny[TINY_BUF_LEN] = { 0 };
+	assert(reg_get_loc(reg, 600, tiny, sizeof(tiny)) == REG_ERR_BUF_TOO_SMALL);
+
+	/* Out-of-range ID (exceeds max_locs = 1000) */
+	assert(reg_set_loc(reg, 1001, "OVERFLOW") == REG_BUF_ERR_OUT_OF_RANGE);
+	assert(reg_get_loc(reg, 1001, out, sizeof(out)) == REG_BUF_ERR_OUT_OF_RANGE);
 
 	reg_destroy(reg);
 }
 
-static void test_string_deduplication(void) {
+static void test_string_validation_and_deduplication(void) {
 	struct entity_registry *reg = NULL;
-	assert(reg_create(&reg, 16, 500) == REG_SUCCESS);
+	assert(reg_create(&reg, 100, 600) == REG_OK);
 
-	char name1[] = "SHARED_WAREHOUSE";
-	char name2[] = "SHARED_WAREHOUSE";
+	/* Empty string and NULL name fail */
+	assert(reg_set_loc(reg, 1, NULL) == REG_ERR_NULL_PTR);
+	assert(reg_set_loc(reg, 1, "") == REG_ERR_INVALID_STR);
 
-	/* 450 locations sharing 1 string must deduplicate and stay under 4096 bytes */
-	for (reg_id_t i = 1; i != 451; i++) {
-		assert(reg_set_loc(reg, i, (i % 2 == 0) ? name1 : name2) == REG_SUCCESS);
+	/* 64-char string succeeds, 65-char string fails */
+	char exact_max[STR_MAX_LEN + 1];
+	memset(exact_max, 'A', STR_MAX_LEN);
+	exact_max[STR_MAX_LEN] = '\0';
+	assert(reg_set_loc(reg, 1, exact_max) == REG_OK);
+
+	char out[OUT_BUF_LEN] = { 0 };
+	assert(reg_get_loc(reg, 1, out, sizeof(out)) == REG_OK);
+	assert(strcmp(out, exact_max) == 0);
+
+	char too_long[STR_MAX_LEN + 2];
+	memset(too_long, 'B', STR_MAX_LEN + 1);
+	too_long[STR_MAX_LEN + 1] = '\0';
+	assert(reg_set_loc(reg, 2, too_long) == REG_ERR_INVALID_STR);
+
+	/* Deduplication across 450 location IDs (3..452) */
+	char s1[] = "SHARED_ZONE";
+	char s2[] = "SHARED_ZONE";
+	for (reg_id_t id = 3; id != 453; id++) {
+		assert(reg_set_loc(reg, id, (id % 2 == 0) ? s1 : s2) == REG_OK);
 	}
 
-	char out[128] = { 0 };
-	assert(reg_get_loc(reg, 1, out, sizeof(out)) == REG_SUCCESS);
-	assert(strcmp(out, "SHARED_WAREHOUSE") == 0);
-
-	assert(reg_get_loc(reg, 450, out, sizeof(out)) == REG_SUCCESS);
-	assert(strcmp(out, "SHARED_WAREHOUSE") == 0);
+	assert(reg_get_loc(reg, 3, out, sizeof(out)) == REG_OK);
+	assert(strcmp(out, "SHARED_ZONE") == 0);
+	assert(reg_get_loc(reg, 452, out, sizeof(out)) == REG_OK);
+	assert(strcmp(out, "SHARED_ZONE") == 0);
 
 	reg_destroy(reg);
 }
 
-static void test_devices_set_get_and_expansion(void) {
+static void test_devices(void) {
 	struct entity_registry *reg = NULL;
-	assert(reg_create(&reg, 120, 32) == REG_SUCCESS);
+	assert(reg_create(&reg, 700, 100) == REG_OK);
 
 	reg_id_t loc_id = 0;
+
+	/* Null & invalid ID checks */
+	assert(reg_set_device(NULL, 1, 1) == REG_ERR_NULL_PTR);
+	assert(reg_set_device(reg, 0, 1) == REG_ERR_INVALID_ID);
+	assert(reg_set_device(reg, 1, 0) == REG_ERR_INVALID_ID);
+
+	assert(reg_get_device(NULL, 1, &loc_id) == REG_ERR_NULL_PTR);
+	assert(reg_get_device(reg, 1, NULL) == REG_ERR_NULL_PTR);
+	assert(reg_get_device(reg, 0, &loc_id) == REG_ERR_INVALID_ID);
+
+	/* Unset within initial capacity vs unallocated beyond initial capacity */
 	assert(reg_get_device(reg, 1, &loc_id) == REG_ERR_NOT_FOUND);
+	assert(reg_get_device(reg, 600, &loc_id) == REG_BUF_ERR_UNALLOCATED);
 
-	/* Device ID 100 triggers buffer expansion */
-	assert(reg_set_device(reg, 1, 5) == REG_SUCCESS);
-	assert(reg_set_device(reg, 100, 12) == REG_SUCCESS);
+	/* Set, get, and update within initial capacity */
+	assert(reg_set_device(reg, 1, 42) == REG_OK);
+	assert(reg_get_device(reg, 1, &loc_id) == REG_OK);
+	assert(loc_id == 42);
 
-	assert(reg_get_device(reg, 1, &loc_id) == REG_SUCCESS);
-	assert(loc_id == 5);
+	assert(reg_set_device(reg, 1, 99) == REG_OK);
+	assert(reg_get_device(reg, 1, &loc_id) == REG_OK);
+	assert(loc_id == 99);
 
-	assert(reg_get_device(reg, 100, &loc_id) == REG_SUCCESS);
-	assert(loc_id == 12);
+	/* Set beyond initial 1024-byte capacity triggers expansion */
+	assert(reg_set_device(reg, 600, 77) == REG_OK);
+	assert(reg_get_device(reg, 600, &loc_id) == REG_OK);
+	assert(loc_id == 77);
 
-	/* Update existing device location */
-	assert(reg_set_device(reg, 100, 19) == REG_SUCCESS);
-	assert(reg_get_device(reg, 100, &loc_id) == REG_SUCCESS);
-	assert(loc_id == 19);
-
-	/* Unassigned device inside expanded array */
-	assert(reg_get_device(reg, 50, &loc_id) == REG_ERR_NOT_FOUND);
+	/* Out of range (id > max_devices = 700) */
+	assert(reg_set_device(reg, 701, 1) == REG_BUF_ERR_OUT_OF_RANGE);
+	assert(reg_get_device(reg, 701, &loc_id) == REG_BUF_ERR_OUT_OF_RANGE);
 
 	reg_destroy(reg);
 }
 
 static void test_clear_and_reuse(void) {
 	struct entity_registry *reg = NULL;
-	assert(reg_create(&reg, 64, 64) == REG_SUCCESS);
+	assert(reg_create(&reg, 700, 700) == REG_OK);
 
-	assert(reg_set_loc(reg, 3, "COLD_STORAGE") == REG_SUCCESS);
-	assert(reg_set_device(reg, 7, 3) == REG_SUCCESS);
+	assert(reg_set_loc(reg, 1, "LAB_1") == REG_OK);
+	assert(reg_set_loc(reg, 600, "LAB_600") == REG_OK);
+	assert(reg_set_device(reg, 10, 600) == REG_OK);
 
 	reg_clear(reg);
 
-	char out[128] = { 0 };
+	char out[OUT_BUF_LEN] = { 0 };
 	reg_id_t loc_id = 0;
-	assert(reg_get_loc(reg, 3, out, sizeof(out)) == REG_ERR_NOT_FOUND);
-	assert(reg_get_device(reg, 7, &loc_id) == REG_ERR_NOT_FOUND);
+	assert(reg_get_loc(reg, 1, out, sizeof(out)) == REG_ERR_NOT_FOUND);
+	assert(reg_get_loc(reg, 600, out, sizeof(out)) == REG_ERR_NOT_FOUND);
+	assert(reg_get_device(reg, 10, &loc_id) == REG_ERR_NOT_FOUND);
 
 	/* Verify registry works cleanly after clearing */
-	assert(reg_set_loc(reg, 3, "GREENHOUSE") == REG_SUCCESS);
-	assert(reg_get_loc(reg, 3, out, sizeof(out)) == REG_SUCCESS);
-	assert(strcmp(out, "GREENHOUSE") == 0);
-
-	reg_destroy(reg);
-}
-
-static void test_edge_cases_and_bounds(void) {
-	struct entity_registry *reg = NULL;
-	assert(reg_create(&reg, 10, 10) == REG_SUCCESS);
-
-	char out[128] = { 0 };
-	reg_id_t loc_id = 0;
-
-	/* Invalid arguments and ID 0 */
-	assert(reg_set_loc(NULL, 1, "A") == REG_ERR_INVALID_ARG);
-	assert(reg_set_loc(reg, 0, "A") == REG_ERR_INVALID_ARG);
-	assert(reg_set_loc(reg, 1, NULL) == REG_ERR_INVALID_ARG);
-	assert(reg_set_loc(reg, 1, "") == REG_ERR_INVALID_ARG);
-	assert(reg_set_loc(reg, 11, "A") == REG_ERR_ID_OUT_OF_RANGE);
-
-	assert(reg_get_loc(NULL, 1, out, sizeof(out)) == REG_ERR_INVALID_ARG);
-	assert(reg_get_loc(reg, 0, out, sizeof(out)) == REG_ERR_INVALID_ARG);
-	assert(reg_get_loc(reg, 1, NULL, sizeof(out)) == REG_ERR_INVALID_ARG);
-	assert(reg_get_loc(reg, 11, out, sizeof(out)) == REG_ERR_NOT_FOUND);
-
-	assert(reg_set_device(NULL, 1, 1) == REG_ERR_INVALID_ARG);
-	assert(reg_set_device(reg, 0, 1) == REG_ERR_INVALID_ARG);
-	assert(reg_set_device(reg, 1, 0) == REG_ERR_INVALID_ARG);
-	assert(reg_set_device(reg, 11, 1) == REG_ERR_ID_OUT_OF_RANGE);
-
-	assert(reg_get_device(NULL, 1, &loc_id) == REG_ERR_INVALID_ARG);
-	assert(reg_get_device(reg, 0, &loc_id) == REG_ERR_INVALID_ARG);
-	assert(reg_get_device(reg, 1, NULL) == REG_ERR_INVALID_ARG);
-	assert(reg_get_device(reg, 11, &loc_id) == REG_ERR_NOT_FOUND);
-
-	/* String length boundary: 64 chars succeeds, 65 chars fails */
-	char exact_max[65];
-	memset(exact_max, 'x', 64);
-	exact_max[64] = '\0';
-	assert(reg_set_loc(reg, 1, exact_max) == REG_SUCCESS);
-	assert(reg_get_loc(reg, 1, out, sizeof(out)) == REG_SUCCESS);
-	assert(strcmp(out, exact_max) == 0);
-
-	char too_long[66];
-	memset(too_long, 'y', 65);
-	too_long[65] = '\0';
-	assert(reg_set_loc(reg, 2, too_long) == REG_ERR_INVALID_ARG);
+	assert(reg_set_loc(reg, 1, "NEW_LAB") == REG_OK);
+	assert(reg_get_loc(reg, 1, out, sizeof(out)) == REG_OK);
+	assert(strcmp(out, "NEW_LAB") == 0);
 
 	reg_destroy(reg);
 }
 
 static void test_pool_exhaustion(void) {
 	struct entity_registry *reg = NULL;
-	assert(reg_create(&reg, 16, 1000) == REG_SUCCESS);
+	assert(reg_create(&reg, 100, 1000) == REG_OK);
 
-	char unique_str[32];
+	char unique_str[OUT_BUF_LEN];
 	reg_id_t id = 1;
-	reg_status_t status = REG_SUCCESS;
+	reg_status_t status = REG_OK;
 
 	while (id != 1001) {
-		snprintf(unique_str, sizeof(unique_str), "UNIQUE_LOC_%u", id);
+		snprintf(unique_str, sizeof(unique_str), "UNIQUE_LOCATION_NAME_%u", id);
 		status = reg_set_loc(reg, id, unique_str);
-		if (status != REG_SUCCESS) {
+		if (status != REG_OK) {
 			break;
 		}
 		id++;
 	}
 
-	assert(status == REG_ERR_POOL_FULL);
+	assert(status == REG_BUF_ERR_POOL_FULL);
 	assert(id != 1);
 
 	reg_destroy(reg);
 }
 
 int main(void) {
-	test_lifecycle();
-	test_locations_set_get_and_overwrite();
-	test_string_deduplication();
-	test_devices_set_get_and_expansion();
+	test_create_and_destroy();
+	test_locations_set_get_and_ignore_duplicate();
+	test_string_validation_and_deduplication();
+	test_devices();
 	test_clear_and_reuse();
-	test_edge_cases_and_bounds();
 	test_pool_exhaustion();
 
 	printf("All registry unit tests passed!\n");
