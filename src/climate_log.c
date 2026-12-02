@@ -46,7 +46,7 @@ db_status_t parse_positive_int(const char *str, int *num) {
 	}
 
 	*num = (int)l_num;
-	return DB_SUCCESS;
+	return DB_OK;
 }
 
 db_status_t parse_cli(int argc, char *argv[], struct cli_job jobs[static MAX_CLI_JOBS + 1]) {
@@ -71,7 +71,7 @@ db_status_t parse_cli(int argc, char *argv[], struct cli_job jobs[static MAX_CLI
 				int num;
 				db_status_t status;
 
-				if ((status = parse_positive_int(optarg, &num)) != DB_SUCCESS) {
+				if ((status = parse_positive_int(optarg, &num)) != DB_OK) {
 					LOG_ERR("Option -t have an invalid argument \"%s\". It must be a positive number", optarg);
 					return status;
 				}
@@ -99,26 +99,26 @@ db_status_t parse_cli(int argc, char *argv[], struct cli_job jobs[static MAX_CLI
 		return DB_ERR;
 	}
 
-	return DB_SUCCESS;
+	return DB_OK;
 }
 
 db_status_t run_cli(int argc, char *argv[], db_mode_t *mode) {
 	struct cli_job jobs[MAX_CLI_JOBS + 1] = { 0 };
 
 	db_status_t status = parse_cli(argc, argv, jobs);
-	if (status != DB_SUCCESS) { return status; }
+	if (status != DB_OK) { return status; }
 
 	if (jobs[0].handler != NULL) {
 		*mode = DB_MODE_CLI;
 		struct db_context *pdb = NULL;
-		if ((status = db_init(&pdb, *mode)) != DB_SUCCESS) {
+		if ((status = db_init(&pdb, *mode)) != DB_OK) {
 			LOG_ERR("Error: %s. Failed to init database mode %d", db_strstt(status), *mode);
 			db_close(pdb);
 			return status;
 		}
 
 		for (int i = 0; jobs[i].handler != NULL; i++) {
-			if ((status = jobs[i].handler(pdb, &jobs[i].args)) != DB_SUCCESS) {
+			if ((status = jobs[i].handler(pdb, &jobs[i].args)) != DB_OK) {
 				db_close(pdb);
 				return status;
 			}
@@ -127,7 +127,7 @@ db_status_t run_cli(int argc, char *argv[], db_mode_t *mode) {
 		db_close(pdb);
 	}
 
-	return DB_SUCCESS;
+	return DB_OK;
 }
 
 db_status_t handle_daemon() {
@@ -136,7 +136,7 @@ db_status_t handle_daemon() {
 
 	struct db_context *pdb = NULL;
 	db_status_t status;
-	if ((status = db_init(&pdb, DB_MODE_DAEMON)) != DB_SUCCESS) {
+	if ((status = db_init(&pdb, DB_MODE_DAEMON)) != DB_OK) {
 		LOG_ERR("Error: %s. Failed to init database mode %d", db_strstt(status), DB_MODE_DAEMON);
 		db_close(pdb);
 		return status;
@@ -146,7 +146,7 @@ db_status_t handle_daemon() {
 		struct climate_log log;
 		gen_climate_log(&log);
 
-		if ((status = db_ingest_log(pdb, &log)) != DB_SUCCESS) {
+		if ((status = db_ingest_log(pdb, &log)) != DB_OK) {
 			db_close(pdb);
 			return status;
 		}
@@ -158,17 +158,17 @@ db_status_t handle_daemon() {
 	db_close(pdb);
 	LOG_INFO("Clean exit completed");
 
-	return DB_SUCCESS;
+	return DB_OK;
 }
 
 int main(int argc, char *argv[]) {
 	db_mode_t mode = DB_MODE_DAEMON;
 
-	if (run_cli(argc, argv, &mode) != DB_SUCCESS) { return EXIT_FAILURE; }
+	if (run_cli(argc, argv, &mode) != DB_OK) { return EXIT_FAILURE; }
 	if (mode == DB_MODE_CLI) { return EXIT_SUCCESS; }
 
 	setup_signals();
-	if (handle_daemon() != DB_SUCCESS) { return EXIT_FAILURE; }
+	if (handle_daemon() != DB_OK) { return EXIT_FAILURE; }
 
 	return EXIT_SUCCESS;
 }

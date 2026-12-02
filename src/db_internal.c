@@ -1,18 +1,58 @@
 #include "db_internal.h"
 #include "console_log.h"
 
-bool is_id_out_of_bounds(struct db_context *ctx, int id) {
-	return (id >= (ctx->device_max + 1) || id < 1);
-}
-
-db_status_t db_get_device_loc(struct db_context *ctx, char **ret_loc, int id) {
-	if (is_id_out_of_bounds(ctx, id)) {
-		LOG_ERR("There is no such device ID (%d)", id);
-		*ret_loc = NULL;
-		return DB_ERR_ID_OUT_OF_BOUNDS ;
+db_status_t db_check_sqlite_rc(int rc, struct sqlite3 *ctx) {
+	if (rc == SQLITE_OK || rc == SQLITE_DONE || rc == SQLITE_ROW) {
+		return DB_OK;
 	}
 
-	*ret_loc = ctx->devices[id].location;
-	return DB_SUCCESS;
+	int ext_rc = ctx ? sqlite3_extended_errcode(ctx) : rc;
+	const char *err_mssg = ctx ? sqlite3_errmsg(ctx) : sqlite3_errstr(rc);
+
+	LOG_ERR("SQLite error (rc = %d, ext = %d): %s", rc, ext_rc, err_mssg);
+
+	switch (rc) {
+		case SQLITE_BUSY:
+		case SQLITE_LOCKED:
+			return DB_ERR_BUSY;
+		case SQLITE_CANTOPEN:
+			return DB_ERR_FILE_NOT_FOUND;
+		case SQLITE_PERM:
+		case SQLITE_READONLY:
+			return DB_ERR_PERM;
+		default:
+			return DB_ERR;
+	}
 }
 
+/* TODO: Fix this */
+db_status_t db_map_reg_rc(reg_status_t rc) {
+	switch (rc) {
+		case REG_OK: return DB_OK;
+		case REG_NOT_FOUND: return DB_ID_NOT_FOUND;
+		case REG_ERR_NULL_PTR:
+		case REG_ERR_INVALID_ID: return DB_ERR_INVALID_ID;
+		case REG_ERR_INVALID_STR:
+		case REG_ERR_INVALID_ARG:
+		case REG_ERR_BUF_TOO_SMALL:
+		case REG_ERR_NOMEM:
+		case REG_ERR_INTERNAL:
+		case REG_BUF_ERR_OUT_OF_RANGE: return DB_ERR_OUT_OF_RANGE;
+		case REG_BUF_ERR_BUF_FULL:
+		case REG_BUF_ERR_POOL_FULL:
+		default: return DB_ERR;
+	}
+}
+
+db_status_t db_check_reg_rc(reg_status_t rc) {
+	if (rc == REG_OK) { return DB_OK; }
+	LOG_ERR("Registry error (rc = %d): %s", rc, reg_strstt(rc));
+	return db_map_reg_rc(rc);
+}
+
+db_status_t db_get_dev_loc_name(struct db_context *ctx, reg_id_t id, char *out_name, int len) {
+	reg_id_t loc_id = 0;
+	REG_TRY(reg_get_dev_loc(ctx->reg, id, &loc_id));
+	REG_TRY(reg_get_loc_name(ctx->reg, loc_id, out_name, len));
+	return DB_OK;
+}

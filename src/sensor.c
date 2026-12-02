@@ -3,6 +3,8 @@
 #include "sensor.h"
 #include "config.h"
 
+static const int RAND_MAX_DEVICE = 264;
+
 void gen_climate_log(struct climate_log *log) {
 	time_t now_t = time(NULL);
 	struct tm *now = localtime(&now_t);

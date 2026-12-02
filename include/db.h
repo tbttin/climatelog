@@ -9,18 +9,17 @@ typedef enum db_mode {
 } db_mode_t;
 
 typedef enum db_status {
-	DB_SUCCESS = 0,
+	DB_OK = 0,
 	DB_ID_ALREADY_EXISTS,
+	DB_ID_NOT_FOUND,
 
 	DB_ERR,
 	DB_ERR_NOMEM,
-	DB_ERR_ID_OUT_OF_BOUNDS,
-	DB_ERR_ID_EXCEEDS_CEILING,
+	DB_ERR_OUT_OF_RANGE,
+	DB_ERR_INVALID_ID,
 	DB_ERR_BUSY,
-	DB_ERR_NOT_FOUND,
+	DB_ERR_FILE_NOT_FOUND,
 	DB_ERR_PERM,
-
-	DB_SAFE_STATUS_RANGE,
 } db_status_t;
 
 struct db_context;
