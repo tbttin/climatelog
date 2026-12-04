@@ -4,8 +4,6 @@
 #include "cli.h"
 #include "console_log.h"
 
-static const int LOC_BUF_SIZE = 128;
-
 struct climate_data {
 	double temp;
 	double humid;
@@ -18,35 +16,34 @@ struct climate_data {
 static void cli_print_data(struct climate_data);
 
 db_status_t db_cli_tail(struct db_context *ctx, const struct cli_args *args) {
-	struct sqlite3_stmt *sl_stmt;
-	SQL_TRY(sqlite3_prepare_v3(ctx->handle, "SELECT device_id, temperature, humidity, timestamp, sensor_failed FROM climate_logs ORDER BY timestamp DESC LIMIT ?;", -1, SQLITE_PREPARE_NORMALIZE, &sl_stmt, NULL));
+	const char *sql = "\
+		SELECT c.device_id, l.name, c.temperature, c.humidity, c.timestamp, c.sensor_failed \
+		FROM climate_logs c \
+		LEFT JOIN devices d ON c.device_id = d.hardware_id \
+		LEFT JOIN locations l ON d.location_id = l.id \
+		ORDER BY c.timestamp DESC LIMIT ? \
+		;";
+	struct sqlite3_stmt *stmt;
+	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle, sql, -1, SQLITE_PREPARE_NORMALIZE, &stmt, NULL));
 
-	sqlite3_bind_int(sl_stmt, 1, args->num);
+	sqlite3_bind_int(stmt, 1, args->num);
 
-	db_status_t status;
-	char *loc_buf = calloc(LOC_BUF_SIZE, sizeof(*loc_buf));
-	if (!loc_buf) { return DB_ERR_NOMEM; }
-
-	while ((status = sqlite3_step(sl_stmt)) == SQLITE_ROW) {
-		struct climate_data d;
-		d.device_id = sqlite3_column_int(sl_stmt, 0);
-		d.temp = sqlite3_column_double(sl_stmt, 1);
-		d.humid = sqlite3_column_double(sl_stmt, 2);
-		d.timestamp = sqlite3_column_int64(sl_stmt, 3);
-		d.sensor_failed = sqlite3_column_int(sl_stmt, 4);
-		DB_TRY(db_get_dev_loc_name(ctx, d.device_id, loc_buf, sizeof(loc_buf)));
-		d.location = loc_buf;
+	int rc;
+	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+		struct climate_data d = {
+			.device_id = sqlite3_column_int(stmt, 0),
+			.location = (char *)sqlite3_column_text(stmt, 1),
+			.temp = sqlite3_column_double(stmt, 2),
+			.humid = sqlite3_column_double(stmt, 3),
+			.timestamp = sqlite3_column_int64(stmt, 4),
+			.sensor_failed = sqlite3_column_int(stmt, 5),
+		};
 		cli_print_data(d);
 	}
 
-	free(loc_buf);
-	if (status != SQLITE_DONE) {
-		status = db_check_sqlite_rc(status, ctx->handle);
-		sqlite3_finalize(sl_stmt);
-		return status;
-	}
+	sqlite3_finalize(stmt);
+	if (rc != SQLITE_DONE) { return db_check_sqlite_rc(ctx->handle, rc); }
 
-	sqlite3_finalize(sl_stmt);
 	return DB_OK;
 }
 
@@ -58,8 +55,8 @@ db_status_t db_cli_print_status(struct db_context *ctx, const struct cli_args *u
 		"COALESCE(SUM(sensor_failed), 0)," /* SUM() returns NULL */
 		"(SELECT COUNT(*) FROM devices) FROM climate_logs;";
 
-	SQL_TRY(sqlite3_prepare_v3(ctx->handle, sql, -1, 0, &stmt, NULL));
-	db_status_t status = db_check_sqlite_rc(sqlite3_step(stmt), ctx->handle);
+	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle, sql, -1, 0, &stmt, NULL));
+	db_status_t status = db_check_sqlite_rc(ctx->handle, sqlite3_step(stmt));
 	if (status != DB_OK) {
 		sqlite3_finalize(stmt);
 		return status;

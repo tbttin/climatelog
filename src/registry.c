@@ -26,7 +26,6 @@ struct entity_registry {
 };
 
 static const int REG_DYN_BUF_INIT_BYTES = 256;
-static const int REG_STR_MAX_LEN = 64;
 static const int REG_POOL_MAX_BYTES = 4096;
 
 static reg_status_t dyn_buf_init(struct dyn_buf *b, size_t max_bytes);
@@ -148,7 +147,6 @@ const char *reg_strstt(reg_status_t status) {
 		case REG_ERR_NOMEM: return "Out of memory";
 		case REG_ERR_INTERNAL: return "Registry internal error";
 		case REG_BUF_ERR_OUT_OF_RANGE: return "Out of range";
-		case REG_BUF_ERR_BUF_FULL: return "Out of pre-setting bufer size";
 		case REG_BUF_ERR_POOL_FULL: return "String buffer is full";
 		default: return "Registry UNKNOWN error";
 	}
@@ -225,8 +223,8 @@ reg_status_t dyn_buf_get_at(struct dyn_buf *b, size_t index, void *out_elem, siz
 reg_status_t reg_intern(struct entity_registry *reg, const char *str, reg_offset_t *out_offset) {
 	if (!reg || !reg->str_pool.data || !str || !out_offset) { return REG_ERR_NULL_PTR; }
 
-	size_t len = strnlen(str, REG_STR_MAX_LEN + 1);
-	if (!len || len > REG_STR_MAX_LEN) { return REG_ERR_INVALID_STR; }
+	size_t len = strnlen(str, REG_STR_LOC_MAX_LEN + 1);
+	if (!len || len > REG_STR_LOC_MAX_LEN) { return REG_ERR_INVALID_STR; }
 
 	struct dyn_buf *str_pool = &reg->str_pool;
 	reg_offset_t *pool_used = &reg->pool_used;

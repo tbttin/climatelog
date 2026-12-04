@@ -21,13 +21,14 @@ typedef enum reg_status {
     REG_ERR_NOMEM,              /* calloc / realloc returned NULL */
     REG_ERR_INTERNAL,           /* Unexpected internal invariant failure */
 
-    REG_STATUS_PUBLIC_MAX,
-
     /* === Private states === */
     REG_BUF_ERR_OUT_OF_RANGE,   /* ID exceeds max_devices or max_locs */
-    REG_BUF_ERR_BUF_FULL,
     REG_BUF_ERR_POOL_FULL,      /* str_pool reached REG_POOL_MAX_BYTES or REG_OFFSET_MAX */
 } reg_status_t;
+
+enum {
+	REG_STR_LOC_MAX_LEN = 64,
+};
 
 typedef uint16_t reg_id_t;
 #define REG_ID_MAX UINT16_MAX

@@ -1,7 +1,7 @@
 #include "db_internal.h"
 #include "console_log.h"
 
-db_status_t db_check_sqlite_rc(int rc, struct sqlite3 *ctx) {
+db_status_t db_check_sqlite_rc(struct sqlite3 *ctx, int rc) {
 	if (rc == SQLITE_OK || rc == SQLITE_DONE || rc == SQLITE_ROW) {
 		return DB_OK;
 	}
@@ -25,23 +25,22 @@ db_status_t db_check_sqlite_rc(int rc, struct sqlite3 *ctx) {
 	}
 }
 
-/* TODO: Fix this */
 db_status_t db_map_reg_rc(reg_status_t rc) {
 	switch (rc) {
 		case REG_OK: return DB_OK;
 		case REG_NOT_FOUND: return DB_ID_NOT_FOUND;
-		case REG_ERR_NULL_PTR:
+		case REG_ERR: return DB_ERR;
 		case REG_ERR_INVALID_ID: return DB_ERR_INVALID_ID;
-		case REG_ERR_INVALID_STR:
-		case REG_ERR_INVALID_ARG:
-		case REG_ERR_BUF_TOO_SMALL:
-		case REG_ERR_NOMEM:
-		case REG_ERR_INTERNAL:
+		case REG_ERR_NOMEM: return DB_ERR_NOMEM;
+		case REG_ERR_NULL_PTR: return DB_ERR_NULL_PTR;
+		case REG_ERR_INVALID_STR: return DB_ERR_INVALID_STR;
+		case REG_ERR_INVALID_ARG: return DB_ERR_INVALID_ARGS;
+		case REG_ERR_BUF_TOO_SMALL: return DB_ERR_BUF_TOO_SMALL;
+		case REG_ERR_INTERNAL: return DB_ERR;
 		case REG_BUF_ERR_OUT_OF_RANGE: return DB_ERR_OUT_OF_RANGE;
-		case REG_BUF_ERR_BUF_FULL:
-		case REG_BUF_ERR_POOL_FULL:
-		default: return DB_ERR;
+		case REG_BUF_ERR_POOL_FULL: return DB_ERR_POOL_FULL;
 	}
+	return DB_ERR;
 }
 
 db_status_t db_check_reg_rc(reg_status_t rc) {

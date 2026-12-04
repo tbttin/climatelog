@@ -6,7 +6,6 @@
 enum {
 	OUT_BUF_LEN = 128,
 	TINY_BUF_LEN = 4,
-	STR_MAX_LEN = 64
 };
 
 static void test_create_and_destroy(void) {
@@ -79,18 +78,18 @@ static void test_string_validation_and_deduplication(void) {
 	assert(reg_set_loc_name(reg, 1, "") == REG_ERR_INVALID_STR);
 
 	/* 64-char string succeeds, 65-char string fails */
-	char exact_max[STR_MAX_LEN + 1];
-	memset(exact_max, 'A', STR_MAX_LEN);
-	exact_max[STR_MAX_LEN] = '\0';
+	char exact_max[REG_STR_LOC_MAX_LEN + 1];
+	memset(exact_max, 'A', REG_STR_LOC_MAX_LEN);
+	exact_max[REG_STR_LOC_MAX_LEN] = '\0';
 	assert(reg_set_loc_name(reg, 1, exact_max) == REG_OK);
 
 	char out[OUT_BUF_LEN] = { 0 };
 	assert(reg_get_loc_name(reg, 1, out, sizeof(out)) == REG_OK);
 	assert(strcmp(out, exact_max) == 0);
 
-	char too_long[STR_MAX_LEN + 2];
-	memset(too_long, 'B', STR_MAX_LEN + 1);
-	too_long[STR_MAX_LEN + 1] = '\0';
+	char too_long[REG_STR_LOC_MAX_LEN + 2];
+	memset(too_long, 'B', REG_STR_LOC_MAX_LEN + 1);
+	too_long[REG_STR_LOC_MAX_LEN + 1] = '\0';
 	assert(reg_set_loc_name(reg, 2, too_long) == REG_ERR_INVALID_STR);
 
 	/* Deduplication across 450 location IDs (3..452) */

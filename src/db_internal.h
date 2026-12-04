@@ -7,8 +7,8 @@
 #include "db.h"
 #include "registry.h"
 
-#define SQL_TRY(expr) do { \
-	db_status_t _s = db_check_sqlite_rc((expr), ctx->handle); \
+#define SQL_TRY(db, expr) do { \
+	db_status_t _s = db_check_sqlite_rc((db), (expr)); \
 	if (_s != DB_OK) return _s; \
 } while (0)
 
@@ -35,7 +35,7 @@ struct db_context {
 	struct entity_registry *reg;
 };
 
-db_status_t db_check_sqlite_rc(int rc, struct sqlite3 *ctx);
+db_status_t db_check_sqlite_rc(struct sqlite3 *ctx, int rc);
 db_status_t db_get_dev_loc_name(struct db_context *ctx, reg_id_t id, char *out_name, int len);
 db_status_t db_check_reg_rc(reg_status_t status);
 db_status_t db_map_reg_rc(reg_status_t rc);
