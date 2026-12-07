@@ -10,7 +10,7 @@ typedef enum db_mode {
 
 typedef enum db_status {
 	DB_OK = 0,
-	DB_ID_ALREADY_EXISTS,
+	DB_ITEM_EXISTED,
 	DB_ID_NOT_FOUND,
 
 	DB_ERR,
@@ -20,7 +20,7 @@ typedef enum db_status {
 	DB_ERR_INVALID_ARGS,
 	DB_ERR_INVALID_STR,
 	DB_ERR_BUF_TOO_SMALL,
-	DB_ERR_POOL_FULL,
+	DB_ERR_FULL,
 	DB_ERR_NULL_PTR,
 	DB_ERR_BUSY,
 	DB_ERR_FILE_NOT_FOUND,

@@ -23,12 +23,11 @@ db_status_t db_cli_tail(struct db_context *ctx, const struct cli_args *args) {
 		LEFT JOIN locations l ON d.location_id = l.id \
 		ORDER BY c.timestamp DESC LIMIT ? \
 		;";
-	struct sqlite3_stmt *stmt;
-	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle, sql, -1, SQLITE_PREPARE_NORMALIZE, &stmt, NULL));
-
-	sqlite3_bind_int(stmt, 1, args->num);
+	struct sqlite3_stmt *stmt = NULL;
+	DB_TRY(db_prepare_stmt(ctx->handle, &stmt, sql));
 
 	int rc;
+	sqlite3_bind_int(stmt, 1, args->num);
 	while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
 		struct climate_data d = {
 			.device_id = sqlite3_column_int(stmt, 0),
@@ -43,7 +42,6 @@ db_status_t db_cli_tail(struct db_context *ctx, const struct cli_args *args) {
 
 	sqlite3_finalize(stmt);
 	if (rc != SQLITE_DONE) { return db_check_sqlite_rc(ctx->handle, rc); }
-
 	return DB_OK;
 }
 
@@ -53,16 +51,19 @@ db_status_t db_cli_print_status(struct db_context *ctx, const struct cli_args *u
 	const char *sql =
 		"SELECT COUNT(*),"
 		"COALESCE(SUM(sensor_failed), 0)," /* SUM() returns NULL */
-		"(SELECT COUNT(*) FROM devices) FROM climate_logs;";
+		"(SELECT COUNT(*) FROM devices),"
+		"(SELECT COUNT(*) FROM locations)"
+		"FROM climate_logs;";
+	DB_TRY(db_prepare_stmt(ctx->handle, &stmt, sql));
 
-	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle, sql, -1, 0, &stmt, NULL));
-	db_status_t status = db_check_sqlite_rc(ctx->handle, sqlite3_step(stmt));
-	if (status != DB_OK) {
-		sqlite3_finalize(stmt);
-		return status;
-	}
+	int rc = sqlite3_step(stmt);
+	if (rc != SQLITE_ROW) { return db_check_sqlite_rc(ctx->handle, rc); }
 
-	LOG_INFO("Devices: %d | Records: %d | Failed records: %d", sqlite3_column_int(stmt, 2), sqlite3_column_int(stmt, 0), sqlite3_column_int(stmt, 1));
+	int record = sqlite3_column_int(stmt, 0);
+	int failed_record = sqlite3_column_int(stmt, 1);
+	int device = sqlite3_column_int(stmt, 2);
+	int location = sqlite3_column_int(stmt, 3);
+	LOG_INFO("Records: %d | Failed records: %d | Devices: %d | Locations: %d", record, failed_record, device, location);
 
 	sqlite3_finalize(stmt);
 	return DB_OK;

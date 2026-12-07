@@ -3,14 +3,12 @@
 #include "sensor.h"
 #include "config.h"
 
-static const int RAND_MAX_DEVICE = 264;
-
 void gen_climate_log(struct climate_log *log) {
 	time_t now_t = time(NULL);
 	struct tm *now = localtime(&now_t);
 	long rand_val = rand();
 
-	log->device_id = (rand_val % RAND_MAX_DEVICE) + 1; /* 1 - RAND_MAX_DEVICE inclusive */
+	log->device_id = (rand_val % DB_DEVICE_ID_MAX) + 1; /* 1 - RAND_MAX_DEVICE inclusive */
 	log->timestamp = now_t;
 	log->sensor_failed = (((double)rand_val / RAND_MAX) <= 0.01); /* 1 percent the sensor will failed */
 

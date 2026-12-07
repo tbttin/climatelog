@@ -7,20 +7,17 @@
 #include "db.h"
 #include "registry.h"
 
-#define SQL_TRY(db, expr) do { \
-	db_status_t _s = db_check_sqlite_rc((db), (expr)); \
-	if (_s != DB_OK) return _s; \
-} while (0)
-
-#define DB_TRY(expr) do { \
+#define _TRY_IMPL(expr, detail_fmt, ...) do { \
 	db_status_t _s = (expr); \
-	if (_s != DB_OK) return _s; \
+	if (_s != DB_OK) { \
+		LOG_DEBUG("  -> at %s:%d (%s)" detail_fmt, __FILE__, __LINE__, __func__, ##__VA_ARGS__); \
+		return _s; \
+	} \
 } while (0)
 
-#define REG_TRY(expr) do { \
-	db_status_t _s = db_check_reg_rc((expr)); \
-	if (_s != DB_OK) return _s; \
-} while (0)
+#define SQL_TRY(db, expr) _TRY_IMPL(db_check_sqlite_rc((db), (expr)), "")
+#define REG_TRY(expr)     _TRY_IMPL(db_check_reg_rc((expr)), "")
+#define DB_TRY(expr)      _TRY_IMPL((expr), " [%s]", db_strstt(_s))
 
 struct db_context {
 	struct sqlite3 *handle;
@@ -36,9 +33,10 @@ struct db_context {
 };
 
 db_status_t db_check_sqlite_rc(struct sqlite3 *ctx, int rc);
-db_status_t db_get_dev_loc_name(struct db_context *ctx, reg_id_t id, char *out_name, int len);
 db_status_t db_check_reg_rc(reg_status_t status);
 db_status_t db_map_reg_rc(reg_status_t rc);
+
+db_status_t db_prepare_stmt(struct sqlite3 *db, struct sqlite3_stmt **stmt, const char *sql);
 
 #endif /* DB_INTERNAL_H_INCLUDED */
 

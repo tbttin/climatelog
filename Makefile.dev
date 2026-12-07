@@ -1,7 +1,7 @@
 # Separate features for development proccess. Hide them from end users.
 
 CPPFLAGS += -DCLIMATELOG_DB_FILE=\"./climatelog.db\"
-CFLAGS += -Wall -Wextra -Wshadow -Wswitch -Wmissing-declarations -Wmissing-prototypes -g -Og -fsanitize=address,undefined
+CFLAGS += -Wall -Wextra -Wshadow -Wswitch -Wmissing-declarations -Wmissing-prototypes -g3 -O0 -fsanitize=address,undefined
 LDFLAGS += -fsanitize=address,undefined
 OBJDIR = dev/obj
 TARGET = dev/climatelog

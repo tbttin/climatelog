@@ -41,9 +41,7 @@ db_status_t parse_positive_int(const char *str, int *num) {
 	errno = 0;
 
 	l_num = strtol(str, &endptr, 10);
-	if (*endptr != '\0' || endptr == str || l_num < 1 || l_num > INT_MAX || errno) {
-		return DB_ERR;
-	}
+	if (*endptr != '\0' || endptr == str || l_num < 1 || l_num > INT_MAX || errno) { return DB_ERR; }
 
 	*num = (int)l_num;
 	return DB_OK;
@@ -98,7 +96,6 @@ db_status_t parse_cli(int argc, char *argv[], struct cli_job jobs[static MAX_CLI
 		LOG_ERR("Unexpected argument: \"%s\"", argv[optind]);
 		return DB_ERR;
 	}
-
 	return DB_OK;
 }
 
@@ -123,10 +120,8 @@ db_status_t run_cli(int argc, char *argv[], db_mode_t *mode) {
 				return status;
 			}
 		}
-
 		db_close(pdb);
 	}
-
 	return DB_OK;
 }
 
@@ -157,7 +152,6 @@ db_status_t handle_daemon() {
 
 	db_close(pdb);
 	LOG_INFO("Clean exit completed");
-
 	return DB_OK;
 }
 
