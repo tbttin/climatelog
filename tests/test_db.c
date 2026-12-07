@@ -148,6 +148,40 @@ static void test_v0_to_v2_migration(void) {
 	cleanup_db_files(path);
 }
 
+static void test_v2_to_v3_migration(void) {
+	const char *path = "/tmp/test_climatelog_v2_v3.db";
+	setup_test_db(path);
+
+	const char *v2_seed =
+		"PRAGMA user_version = 2;"
+		"CREATE TABLE locations (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE CHECK(length(trim(name)) > 0));"
+		"CREATE TABLE devices (hardware_id INTEGER PRIMARY KEY CHECK(hardware_id >= 1), location_id INTEGER NOT NULL,"
+		"  FOREIGN KEY (location_id) REFERENCES locations(id) ON UPDATE CASCADE ON DELETE RESTRICT);"
+		"CREATE TABLE climate_logs (id INTEGER PRIMARY KEY, device_id INTEGER NOT NULL, temperature REAL NOT NULL,"
+		"  humidity REAL NOT NULL, timestamp INTEGER NOT NULL, sensor_failed INTEGER NOT NULL CHECK(sensor_failed IN (0, 1)),"
+		"  FOREIGN KEY (device_id) REFERENCES devices(hardware_id) ON UPDATE CASCADE ON DELETE CASCADE);"
+		"CREATE INDEX idx_logs_dev_ts ON climate_logs (device_id, timestamp);"
+		"CREATE INDEX idx_logs_timestamp ON climate_logs (timestamp);"
+		"INSERT INTO locations VALUES (1, 'FLOOR_1_LAB_ROOM_A');"
+		"INSERT INTO devices VALUES (10, 1);"
+		"INSERT INTO climate_logs VALUES (1, 10, 22.4, 54.0, 1700000100, 0);";
+	exec_raw_sql(path, v2_seed);
+
+	struct db_context *ctx = NULL;
+	assert(db_init(&ctx, DB_MODE_DAEMON) == CL_OK);
+
+	assert(query_raw_int(path, "PRAGMA user_version;") == 3);
+	assert(query_raw_int(path, "SELECT COUNT(*) FROM locations WHERE name = 'floor_1_lab_room_a';") == 1);
+	assert(query_raw_int(path, "SELECT COUNT(*) FROM climate_logs;") == 1);
+	assert(query_raw_int(path, "SELECT COUNT(*) FROM pragma_foreign_key_check;") == 0);
+	assert(query_raw_int(path, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name = 'idx_logs_dev_ts';") == 0);
+	assert(query_raw_int(path, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name = 'idx_logs_dev_ts_cover';") == 1);
+	assert(query_raw_int("/tmp/test_climatelog_v2_v3.db.v2.bak", "PRAGMA user_version;") == 2);
+
+	db_close(ctx);
+	cleanup_db_files(path);
+}
+
 static void test_batch_isolation_flush_and_oob_skip(void) {
 	const char *path = "/tmp/test_climatelog_batch.db";
 	setup_test_db(path);
@@ -251,6 +285,7 @@ int main(void) {
 	test_fresh_init_and_cli_guards();
 	test_schema_version_guards();
 	test_v0_to_v2_migration();
+	test_v2_to_v3_migration();
 	test_batch_isolation_flush_and_oob_skip();
 	test_retention_purge();
 

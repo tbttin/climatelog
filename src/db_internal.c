@@ -1,5 +1,4 @@
 #include "db_internal.h"
-#include "console_log.h"
 
 cl_status_t db_check_sqlite_rc(struct sqlite3 *ctx, int rc) {
 	if (rc == SQLITE_OK || rc == SQLITE_DONE || rc == SQLITE_ROW) { return CL_OK; }
@@ -25,6 +24,11 @@ cl_status_t db_check_sqlite_rc(struct sqlite3 *ctx, int rc) {
 cl_status_t db_check_reg_rc(cl_status_t rc) {
 	if (rc != CL_OK) { LOG_ERR("Registry error (rc = %d): %s", rc, cl_strstt(rc)); }
 	return rc;
+}
+
+cl_status_t db_exec_sql(struct sqlite3 *db, const char *sql) {
+	SQL_TRY(db, sqlite3_exec(db, sql, NULL, NULL, NULL));
+	return CL_OK;
 }
 
 cl_status_t db_prepare_stmt(struct sqlite3 *db, struct sqlite3_stmt **stmt, const char *sql) {

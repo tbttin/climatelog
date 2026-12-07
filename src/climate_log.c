@@ -6,9 +6,9 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdint.h>
-#include "console_log.h"
 #include "db.h"
 #include "cli.h"
+#include "console_log.h"
 
 #define MAX_CLI_JOBS 2
 

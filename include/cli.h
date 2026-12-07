@@ -1,7 +1,6 @@
 #ifndef CLI_H_INCLUDED
 #define CLI_H_INCLUDED
 
-#include <time.h>
 #include "db.h"
 #include "status.h"
 

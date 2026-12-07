@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include <string.h>
 #include "registry.h"
 
 #define REG_TRY(expr) do { \

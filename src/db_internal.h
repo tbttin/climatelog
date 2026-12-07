@@ -6,6 +6,7 @@
 #include "config.h"
 #include "db.h"
 #include "registry.h"
+#include "console_log.h"
 
 #define _TRY_IMPL(expr, detail_fmt, ...) do { \
 	cl_status_t _s = (expr); \
@@ -36,7 +37,10 @@ struct db_context {
 cl_status_t db_check_sqlite_rc(struct sqlite3 *ctx, int rc);
 cl_status_t db_check_reg_rc(cl_status_t status);
 
+cl_status_t db_exec_sql(struct sqlite3 *db, const char *sql);
 cl_status_t db_prepare_stmt(struct sqlite3 *db, struct sqlite3_stmt **stmt, const char *sql);
+
+cl_status_t db_ensure_schema(struct sqlite3 *db);
 
 #endif /* DB_INTERNAL_H_INCLUDED */
 

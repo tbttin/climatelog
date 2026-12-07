@@ -1,7 +1,6 @@
 #ifndef REGISTRY_H_INCLUDED
 #define REGISTRY_H_INCLUDED
 
-#include <string.h>
 #include <stdint.h>
 #include "status.h"
 

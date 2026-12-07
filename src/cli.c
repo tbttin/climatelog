@@ -1,8 +1,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
-#include "db_internal.h"
 #include "cli.h"
-#include "console_log.h"
+#include "db_internal.h"
 
 struct climate_data {
 	double temp;
