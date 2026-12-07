@@ -16,16 +16,16 @@ bool verbose = false;
 static volatile sig_atomic_t keep_running = 1;
 
 struct cli_job {
-	db_status_t (*handler)(struct db_context *, const struct cli_args *);
+	cl_status_t (*handler)(struct db_context *, const struct cli_args *);
 	struct cli_args args;
 };
 
 static void handle_signal(int sig) { (void)sig; keep_running = 0; }
 static void setup_signals();
-static db_status_t parse_positive_int(const char *str, int *num);
-static db_status_t parse_cli(int argc, char *argv[], struct cli_job jobs[MAX_CLI_JOBS + 1]);
-static db_status_t run_cli(int argc, char *argv[], db_mode_t *mode);
-static db_status_t handle_daemon();
+static cl_status_t parse_positive_int(const char *str, int *num);
+static cl_status_t parse_cli(int argc, char *argv[], struct cli_job jobs[MAX_CLI_JOBS + 1]);
+static cl_status_t run_cli(int argc, char *argv[], db_mode_t *mode);
+static cl_status_t handle_daemon();
 
 void setup_signals() {
 	struct sigaction sa = { .sa_handler = handle_signal }; /* It's your last moment, just break the infinite loop and clean up */
@@ -35,19 +35,19 @@ void setup_signals() {
 	}
 }
 
-db_status_t parse_positive_int(const char *str, int *num) {
+cl_status_t parse_positive_int(const char *str, int *num) {
 	long l_num;
 	char *endptr = NULL;
 	errno = 0;
 
 	l_num = strtol(str, &endptr, 10);
-	if (*endptr != '\0' || endptr == str || l_num < 1 || l_num > INT_MAX || errno) { return DB_ERR; }
+	if (*endptr != '\0' || endptr == str || l_num < 1 || l_num > INT_MAX || errno) { return CL_ERR_INVALID_ARG; }
 
 	*num = (int)l_num;
-	return DB_OK;
+	return CL_OK;
 }
 
-db_status_t parse_cli(int argc, char *argv[], struct cli_job jobs[static MAX_CLI_JOBS + 1]) {
+cl_status_t parse_cli(int argc, char *argv[], struct cli_job jobs[static MAX_CLI_JOBS + 1]) {
 	int job_count = 0;
 	int opt;
 	uint32_t seen_opts_m = 0;
@@ -56,7 +56,7 @@ db_status_t parse_cli(int argc, char *argv[], struct cli_job jobs[static MAX_CLI
 			uint32_t opt_bit = 1U << (opt - 'a');
 			if (seen_opts_m & opt_bit) {
 				LOG_ERR("Duplicate option: \"-%c\"", opt);
-				return DB_ERR;
+				return CL_ERR_INVALID_ARG;
 			}
 			seen_opts_m |= opt_bit;
 		}
@@ -67,9 +67,9 @@ db_status_t parse_cli(int argc, char *argv[], struct cli_job jobs[static MAX_CLI
 				break;
 			case 't': {
 				int num;
-				db_status_t status;
+				cl_status_t status;
 
-				if ((status = parse_positive_int(optarg, &num)) != DB_OK) {
+				if ((status = parse_positive_int(optarg, &num)) != CL_OK) {
 					LOG_ERR("Option -t have an invalid argument \"%s\". It must be a positive number", optarg);
 					return status;
 				}
@@ -88,51 +88,51 @@ db_status_t parse_cli(int argc, char *argv[], struct cli_job jobs[static MAX_CLI
 					"-v	Print more output\n"
 					"-h	Print usage"
 					, argv[0]);
-				return DB_ERR;
+				return CL_ERR_INVALID_ARG;
 		}
 	}
 
 	if (optind < argc) {
 		LOG_ERR("Unexpected argument: \"%s\"", argv[optind]);
-		return DB_ERR;
+		return CL_ERR_INVALID_ARG;
 	}
-	return DB_OK;
+	return CL_OK;
 }
 
-db_status_t run_cli(int argc, char *argv[], db_mode_t *mode) {
+cl_status_t run_cli(int argc, char *argv[], db_mode_t *mode) {
 	struct cli_job jobs[MAX_CLI_JOBS + 1] = { 0 };
 
-	db_status_t status = parse_cli(argc, argv, jobs);
-	if (status != DB_OK) { return status; }
+	cl_status_t status = parse_cli(argc, argv, jobs);
+	if (status != CL_OK) { return status; }
 
 	if (jobs[0].handler != NULL) {
 		*mode = DB_MODE_CLI;
 		struct db_context *pdb = NULL;
-		if ((status = db_init(&pdb, *mode)) != DB_OK) {
-			LOG_ERR("Error: %s. Failed to init database mode %d", db_strstt(status), *mode);
+		if ((status = db_init(&pdb, *mode)) != CL_OK) {
+			LOG_ERR("Error: %s. Failed to init database mode %d", cl_strstt(status), *mode);
 			db_close(pdb);
 			return status;
 		}
 
 		for (int i = 0; jobs[i].handler != NULL; i++) {
-			if ((status = jobs[i].handler(pdb, &jobs[i].args)) != DB_OK) {
+			if ((status = jobs[i].handler(pdb, &jobs[i].args)) != CL_OK) {
 				db_close(pdb);
 				return status;
 			}
 		}
 		db_close(pdb);
 	}
-	return DB_OK;
+	return CL_OK;
 }
 
-db_status_t handle_daemon() {
+cl_status_t handle_daemon() {
 	setvbuf(stdout, NULL, _IOLBF, 0); /* Use linebufered instead of systemd blockbuferd (with journald background pipe) */
 	srand(time(NULL));
 
 	struct db_context *pdb = NULL;
-	db_status_t status;
-	if ((status = db_init(&pdb, DB_MODE_DAEMON)) != DB_OK) {
-		LOG_ERR("Error: %s. Failed to init database mode %d", db_strstt(status), DB_MODE_DAEMON);
+	cl_status_t status;
+	if ((status = db_init(&pdb, DB_MODE_DAEMON)) != CL_OK) {
+		LOG_ERR("Error: %s. Failed to init database mode %d", cl_strstt(status), DB_MODE_DAEMON);
 		db_close(pdb);
 		return status;
 	}
@@ -141,7 +141,7 @@ db_status_t handle_daemon() {
 		struct climate_log log;
 		gen_climate_log(&log);
 
-		if ((status = db_ingest_log(pdb, &log)) != DB_OK) {
+		if ((status = db_ingest_log(pdb, &log)) != CL_OK) {
 			db_close(pdb);
 			return status;
 		}
@@ -152,17 +152,17 @@ db_status_t handle_daemon() {
 
 	db_close(pdb);
 	LOG_INFO("Clean exit completed");
-	return DB_OK;
+	return CL_OK;
 }
 
 int main(int argc, char *argv[]) {
 	db_mode_t mode = DB_MODE_DAEMON;
 
-	if (run_cli(argc, argv, &mode) != DB_OK) { return EXIT_FAILURE; }
+	if (run_cli(argc, argv, &mode) != CL_OK) { return EXIT_FAILURE; }
 	if (mode == DB_MODE_CLI) { return EXIT_SUCCESS; }
 
 	setup_signals();
-	if (handle_daemon() != DB_OK) { return EXIT_FAILURE; }
+	if (handle_daemon() != CL_OK) { return EXIT_FAILURE; }
 
 	return EXIT_SUCCESS;
 }

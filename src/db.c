@@ -87,32 +87,34 @@ static const char LATEST_SCHEMA_SQL[] =
 	"CREATE INDEX idx_logs_dev_ts ON climate_logs (device_id, timestamp);"
 	"CREATE INDEX idx_logs_timestamp ON climate_logs (timestamp);";
 
-typedef db_status_t (*row_loader_fn)(struct entity_registry *, struct sqlite3_stmt *);
+typedef cl_status_t (*row_loader_fn)(struct entity_registry *, struct sqlite3_stmt *);
 static const int DB_VER = 2;
 
 static int db_clamp_int(int val, int min, int max);
 static int db_get_batch_limit();
 static int db_get_max_devices();
 static int db_get_max_locs();
-static db_status_t db_exec_sql(struct sqlite3 *db, const char *sql);
-static db_status_t db_set_db_version(struct sqlite3 *db, int version);
-static db_status_t db_srr(struct sqlite3 *db, struct sqlite3_stmt *stmt);
+static cl_status_t db_exec_sql(struct sqlite3 *db, const char *sql);
+static cl_status_t db_set_db_version(struct sqlite3 *db, int version);
+static cl_status_t db_srr(struct sqlite3 *db, struct sqlite3_stmt *stmt);
 static void db_gen_loc_name(reg_id_t id, char *buf, size_t len);
-static db_status_t db_reg_parse_and_set_device(struct entity_registry *reg, struct sqlite3_stmt *stmt);
-static db_status_t db_reg_parse_and_set_loc(struct entity_registry *reg, struct sqlite3_stmt *stmt);
+static cl_status_t db_reg_parse_and_set_device(struct entity_registry *reg, struct sqlite3_stmt *stmt);
+static cl_status_t db_reg_parse_and_set_loc(struct entity_registry *reg, struct sqlite3_stmt *stmt);
 
-static db_status_t db_ensure_schema(struct sqlite3 *db, db_mode_t mode);
-static db_status_t db_query_int(struct sqlite3 *db, const char *sql, int *out_val);
-static db_status_t db_apply_migration(struct sqlite3 *db, const struct db_migration *m);
-static db_status_t db_load_table_from_db(struct db_context *ctx, const char *sql, row_loader_fn parser);
-static db_status_t db_register_device(struct db_context *ctx, int device_id);
-static db_status_t db_register_loc(struct db_context *ctx, reg_id_t id);
-static db_status_t db_write_log_batch(struct db_context *ctx, const struct climate_log *log);
-static db_status_t db_purge_old_logs(struct db_context *ctx);
+static cl_status_t db_ensure_schema(struct sqlite3 *db);
+static cl_status_t db_query_int(struct sqlite3 *db, const char *sql, int *out_val);
+static cl_status_t db_apply_migration(struct sqlite3 *db, const struct db_migration *m);
+static cl_status_t db_load_table(struct db_context *ctx, const char *sql, row_loader_fn parser);
+static cl_status_t db_register_device(struct db_context *ctx, int device_id);
+static cl_status_t db_register_loc(struct db_context *ctx, reg_id_t id);
+static cl_status_t db_write_log_batch(struct db_context *ctx, const struct climate_log *log);
+static cl_status_t db_load_tables_from_db(struct db_context *ctx);
+static cl_status_t db_rollback(struct db_context *ctx);
+static cl_status_t db_purge_old_logs(struct db_context *ctx);
 
-db_status_t db_init(struct db_context **out_ctx, db_mode_t mode) {
+cl_status_t db_init(struct db_context **out_ctx, db_mode_t mode) {
 	struct db_context *ctx = calloc(1, sizeof(*ctx));
-	if (!ctx) { return DB_ERR_NOMEM; }
+	if (!ctx) { return CL_ERR_NOMEM; }
 	*out_ctx = ctx;
 
 	const char *db_file = getenv("CLIMATELOG_DB_FILE") ? getenv("CLIMATELOG_DB_FILE") : CLIMATELOG_DB_FILE;
@@ -126,16 +128,15 @@ db_status_t db_init(struct db_context **out_ctx, db_mode_t mode) {
 	SQL_TRY(ctx->handle, sqlite3_busy_timeout(ctx->handle, SQLITE_TIMEOUT_BUSY));
 
 	if (mode == DB_MODE_CLI) {
-		DB_TRY(db_ensure_schema(ctx->handle, mode));
-		return DB_OK;
+		DB_TRY(db_ensure_schema(ctx->handle));
+		return CL_OK;
 	}
 
 	DB_TRY(db_exec_sql(ctx->handle, "PRAGMA journal_mode = WAL;"));
-	DB_TRY(db_ensure_schema(ctx->handle, mode));
+	DB_TRY(db_ensure_schema(ctx->handle));
 
 	REG_TRY(reg_create(&ctx->reg, db_get_max_devices(), db_get_max_locs()));
-	DB_TRY(db_load_table_from_db(ctx, "SELECT id, name FROM locations;", db_reg_parse_and_set_loc));
-	DB_TRY(db_load_table_from_db(ctx, "SELECT hardware_id, location_id FROM devices;", db_reg_parse_and_set_device));
+	DB_TRY(db_load_tables_from_db(ctx));
 
 	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle, "INSERT INTO locations VALUES (?, ?);", -1, SQLITE_PREPARE_PERSISTENT, &ctx->insert_location_stmt, NULL));
 	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle, "INSERT INTO devices VALUES (?, ?);", -1, SQLITE_PREPARE_PERSISTENT, &ctx->insert_device_stmt, NULL));
@@ -144,26 +145,26 @@ db_status_t db_init(struct db_context **out_ctx, db_mode_t mode) {
 
 	LOG_INFO("DB file: %s, batch size: %d, retention time: %s, maximum devices: %d, maximum locations: %d", db_file, db_get_batch_limit(), DB_RETENTION_PERIOD, db_get_max_devices(), db_get_max_locs());
 
-	return DB_OK;
+	return CL_OK;
 }
 
-db_status_t db_flush(struct db_context *ctx) {
-	if (!ctx || !ctx->in_transaction) { return DB_OK; }
+cl_status_t db_flush(struct db_context *ctx) {
+	if (!ctx || !ctx->in_transaction) { return CL_OK; }
 
 	if (ctx->batch_count) {
 		DB_TRY(db_exec_sql(ctx->handle, "COMMIT;"));
 		ctx->batch_count = 0;
 	}
 	else {
-		db_exec_sql(ctx->handle, "ROLLBACK;");
+		DB_TRY(db_rollback(ctx));
 	}
 
 	ctx->in_transaction = false;
-	return DB_OK;
+	return CL_OK;
 }
 
-db_status_t db_ingest_log(struct db_context *ctx, const struct climate_log *log) {
-	db_status_t status;
+cl_status_t db_ingest_log(struct db_context *ctx, const struct climate_log *log) {
+	cl_status_t status;
 
 	if (!ctx->in_transaction) {
 		if ((status = db_exec_sql(ctx->handle, "BEGIN TRANSACTION;"))) { goto rollback; }
@@ -173,31 +174,31 @@ db_status_t db_ingest_log(struct db_context *ctx, const struct climate_log *log)
 	status = db_register_device(ctx, log->device_id);
 	const char *loc_name = NULL;
 
-	if (status == DB_ERR_OUT_OF_RANGE) {
+	if (status == CL_ERR_OUT_OF_RANGE) {
 		LOG_WARN("Skipping log processing cycle for problematic device id=%d", log->device_id);
-		return DB_OK;
-	} else if (status == DB_OK) {
-		if (reg_get_dev_loc_name(ctx->reg, log->device_id, &loc_name) != REG_OK) { goto rollback; }
+		return CL_OK;
+	} else if (status == CL_OK) {
+		if (reg_get_dev_loc_name(ctx->reg, log->device_id, &loc_name) != CL_OK) { goto rollback; }
 		LOG_INFO("New device registered (id=%d dev_loc=%s)", log->device_id, loc_name);
-	} else if (status != DB_ITEM_EXISTED) {
+	} else if (status != CL_EXISTS) {
 		goto rollback;
 	}
 
 	if (log->sensor_failed) {
-		if (reg_get_dev_loc_name(ctx->reg, log->device_id, &loc_name) != REG_OK) { goto rollback; }
+		if (reg_get_dev_loc_name(ctx->reg, log->device_id, &loc_name) != CL_OK) { goto rollback; }
 		LOG_WARN("Sensor fault: dev=%02d dev_loc=%-6s temp=%4.1fC humid=%4.1f%%", log->device_id, loc_name, log->temp, log->humid);
 	}
 
-	if ((status = db_write_log_batch(ctx, log)) != DB_OK) { goto rollback; }
+	if ((status = db_write_log_batch(ctx, log)) != CL_OK) { goto rollback; }
 
 	if (++ctx->batch_count >= db_get_batch_limit()) {
 		if ((status = db_flush(ctx))) { goto rollback; }
 		if ((status = db_purge_old_logs(ctx))) { goto rollback; }
 	}
-	return DB_OK;
+	return CL_OK;
 
 rollback:
-	db_exec_sql(ctx->handle, "ROLLBACK;");
+	DB_TRY(db_rollback(ctx));
 	ctx->in_transaction = false;
 	ctx->batch_count = 0;
 	return status;
@@ -214,27 +215,6 @@ void db_close(struct db_context *ctx) {
 	sqlite3_close_v2(ctx->handle);
 	reg_destroy(ctx->reg);
 	free(ctx);
-}
-
-const char *db_strstt(db_status_t s) {
-	switch (s) {
-		case DB_OK: return "Success";
-		case DB_ITEM_EXISTED: return "ID existed";
-		case DB_ID_NOT_FOUND: return "ID not found";
-		case DB_ERR_INVALID_ID: return "Invalid ID";
-		case DB_ERR_NULL_PTR: return "Invalid poiter args";
-		case DB_ERR_INVALID_ARGS: return "Invalid args";
-		case DB_ERR_INVALID_STR: return "Invalid string args";
-		case DB_ERR_BUF_TOO_SMALL: return "String buffer size too small";
-		case DB_ERR_FULL: return "Buffer is full";
-		case DB_ERR_NOMEM: return "Run out of memory";
-		case DB_ERR_OUT_OF_RANGE: return "ID out of range";
-		case DB_ERR_BUSY: return "DB busy";
-		case DB_ERR_FILE_NOT_FOUND: return "File not found";
-		case DB_ERR_PERM: return "Not have permission";
-		case DB_ERR: return "Uknown error";
-	}
-       return "Unknown error";
 }
 
 static int db_clamp_int(int val, int min, int max) {
@@ -261,57 +241,58 @@ static int db_get_batch_limit() {
 	return clamped;
 }
 
-static db_status_t db_exec_sql(struct sqlite3 *db, const char *sql) {
+static cl_status_t db_exec_sql(struct sqlite3 *db, const char *sql) {
 	SQL_TRY(db, sqlite3_exec(db, sql, NULL, NULL, NULL));
-	return DB_OK;
+	return CL_OK;
 }
 
-static db_status_t db_srr(struct sqlite3 *db, struct sqlite3_stmt *stmt) {
+static cl_status_t db_srr(struct sqlite3 *db, struct sqlite3_stmt *stmt) {
 	int rc = sqlite3_step(stmt);
+	cl_status_t status = db_check_sqlite_rc(db, rc);
 	sqlite3_reset(stmt);
-	return db_check_sqlite_rc(db, rc);
+	return status;
 }
 
-static db_status_t db_set_db_version(struct sqlite3 *db, int version) {
+static cl_status_t db_set_db_version(struct sqlite3 *db, int version) {
 	char sql[64];
 	snprintf(sql, sizeof(sql), "PRAGMA user_version = %d;", version);
 	SQL_TRY(db, sqlite3_exec(db, sql, NULL, NULL, NULL));
-	return DB_OK;
+	return CL_OK;
 }
 
-static db_status_t db_reg_parse_and_set_device(struct entity_registry *reg, struct sqlite3_stmt *stmt) {
+static cl_status_t db_reg_parse_and_set_device(struct entity_registry *reg, struct sqlite3_stmt *stmt) {
 	int hardware_id = sqlite3_column_int(stmt, 0);
 	int location_id = sqlite3_column_int(stmt, 1);
 	REG_TRY(reg_set_dev_loc(reg, hardware_id, location_id));
-	return DB_OK;
+	return CL_OK;
 }
 
-static db_status_t db_reg_parse_and_set_loc(struct entity_registry *reg, struct sqlite3_stmt *stmt) {
+static cl_status_t db_reg_parse_and_set_loc(struct entity_registry *reg, struct sqlite3_stmt *stmt) {
 	int id = sqlite3_column_int(stmt, 0);
 	const char *name = (const char *)sqlite3_column_text(stmt, 1);
 	REG_TRY(reg_set_loc_name(reg, id, name));
-	return DB_OK;
+	return CL_OK;
 }
 
-static db_status_t db_load_table_from_db(struct db_context *ctx, const char *sql, row_loader_fn parser) {
+static cl_status_t db_load_table(struct db_context *ctx, const char *sql, row_loader_fn parser) {
 	struct sqlite3_stmt *stmt = NULL;
 	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle, sql, -1, 0, &stmt, NULL));
 	while (sqlite3_step(stmt) == SQLITE_ROW) {
-		db_status_t status = parser(ctx->reg, stmt);
-		if (status == DB_ERR_OUT_OF_RANGE) {
+		cl_status_t status = parser(ctx->reg, stmt);
+		if (status == CL_ERR_OUT_OF_RANGE) {
 			if (DB_EXIT_ON_DB_INVALID_INDEX) {
 				sqlite3_finalize(stmt);
 				return status;
 			}
 			continue;
 		}
-		if (status != DB_OK) {
+		if (status != CL_OK) {
 			sqlite3_finalize(stmt);
 			return status;
 		}
 	}
 	sqlite3_finalize(stmt);
-	return DB_OK;
+	return CL_OK;
 }
 
 static void db_gen_loc_name(reg_id_t id, char *buf, size_t len) {
@@ -329,11 +310,11 @@ static void db_gen_loc_name(reg_id_t id, char *buf, size_t len) {
 	snprintf(buf, len, "FLOOR_%u_%s_ROOM_%c", floor, types[type], 'A' + letter);
 }
 
-static db_status_t db_register_loc(struct db_context *ctx, reg_id_t id) {
+static cl_status_t db_register_loc(struct db_context *ctx, reg_id_t id) {
 	char buf[REG_STR_LOC_MAX_LEN + 1] = { 0 };
 
-	reg_status_t status = reg_has_loc(ctx->reg, id);
-	if (status != REG_NOT_FOUND) { return db_map_reg_rc(status); }
+	cl_status_t status = reg_has_loc(ctx->reg, id);
+	if (status != CL_NOT_FOUND) { return status; }
 
 	db_gen_loc_name(id, buf, sizeof(buf));
 	sqlite3_bind_int(ctx->insert_location_stmt, 1, id);
@@ -341,21 +322,21 @@ static db_status_t db_register_loc(struct db_context *ctx, reg_id_t id) {
 	DB_TRY(db_srr(ctx->handle, ctx->insert_location_stmt));
 
 	REG_TRY(reg_set_loc_name(ctx->reg, id, buf));
-	return DB_OK;
+	return CL_OK;
 }
 
-static db_status_t db_register_device(struct db_context *ctx, int id) {
-	if (id < 1) { return DB_ERR_INVALID_ID; }
+static cl_status_t db_register_device(struct db_context *ctx, int id) {
+	if (id < 1) { return CL_ERR_INVALID_ARG; }
 
 	reg_id_t device_id = id, loc_id = 0;
-	reg_status_t rs = reg_get_dev_loc(ctx->reg, device_id, &loc_id);
-	if (rs != REG_OK && rs != REG_NOT_FOUND) { return db_map_reg_rc(rs); }
-	if (loc_id) { return DB_ITEM_EXISTED; }
+	cl_status_t status = reg_get_dev_loc(ctx->reg, device_id, &loc_id);
+	if (status != CL_OK && status != CL_NOT_FOUND) { return status; }
+	if (loc_id) { return CL_EXISTS; }
 
 	/* Assign new device a location */
 	loc_id = rand() % db_get_max_locs() + 1;
-	db_status_t status = db_register_loc(ctx, loc_id);
-	if (status != DB_OK && status != DB_ITEM_EXISTED) { return status; }
+	status = db_register_loc(ctx, loc_id);
+	if (status != CL_OK && status != CL_EXISTS) { return status; }
 
 	sqlite3_bind_int(ctx->insert_device_stmt,1, device_id);
 	sqlite3_bind_int(ctx->insert_device_stmt,2, loc_id);
@@ -363,10 +344,10 @@ static db_status_t db_register_device(struct db_context *ctx, int id) {
 	
 	REG_TRY(reg_set_dev_loc(ctx->reg, device_id, loc_id));
 
-	return DB_OK;
+	return CL_OK;
 }
 
-static db_status_t db_write_log_batch(struct db_context *ctx, const struct climate_log *log) {
+static cl_status_t db_write_log_batch(struct db_context *ctx, const struct climate_log *log) {
 	sqlite3_bind_int(ctx->insert_log_stmt, 1, log->device_id);
 	sqlite3_bind_double(ctx->insert_log_stmt, 2, log->temp);
 	sqlite3_bind_double(ctx->insert_log_stmt, 3, log->humid);
@@ -375,12 +356,31 @@ static db_status_t db_write_log_batch(struct db_context *ctx, const struct clima
 	return db_srr(ctx->handle, ctx->insert_log_stmt);
 }
 
-static db_status_t db_purge_old_logs(struct db_context *ctx) {
+static cl_status_t db_purge_old_logs(struct db_context *ctx) {
 	sqlite3_bind_text(ctx->purge_device_stmt, 1, DB_RETENTION_PERIOD, -1, SQLITE_STATIC);
 	return db_srr(ctx->handle, ctx->purge_device_stmt);
 }
 
-static db_status_t db_check_foreign_keys(struct sqlite3 *db) {
+static cl_status_t db_load_tables_from_db(struct db_context *ctx) {
+	DB_TRY(db_load_table(ctx, "SELECT id, name FROM locations;", db_reg_parse_and_set_loc));
+	DB_TRY(db_load_table(ctx, "SELECT hardware_id, location_id FROM devices;", db_reg_parse_and_set_device));
+	return CL_OK;
+}
+
+static cl_status_t db_rollback(struct db_context *ctx) {
+	if (!ctx->in_transaction) { return CL_OK; }
+
+	DB_TRY(db_exec_sql(ctx->handle, "ROLLBACK;"));
+	reg_clear(ctx->reg);
+	DB_TRY(db_load_tables_from_db(ctx));
+
+	ctx->in_transaction = false;
+	ctx->batch_count = 0;
+
+	return CL_OK;
+}
+
+static cl_status_t db_check_foreign_keys(struct sqlite3 *db) {
 	struct sqlite3_stmt *stmt = NULL;
 	DB_TRY(db_prepare_stmt(db, &stmt, "PRAGMA foreign_key_check;"));
 
@@ -391,35 +391,35 @@ static db_status_t db_check_foreign_keys(struct sqlite3 *db) {
 		LOG_ERR("Foreign key violation after migration in table '%s' (rowid=%lld)",
 		        tbl ? (const char *)tbl : "unknown", (long long)rowid);
 		sqlite3_finalize(stmt);
-		return DB_ERR;
+		return CL_ERR;
 	}
 	sqlite3_finalize(stmt);
-	return (rc == SQLITE_DONE) ? DB_OK : db_check_sqlite_rc(db, rc);
+	return (rc == SQLITE_DONE) ? CL_OK : db_check_sqlite_rc(db, rc);
 }
 
-static db_status_t db_apply_migration(struct sqlite3 *db, const struct db_migration *m) {
+static cl_status_t db_apply_migration(struct sqlite3 *db, const struct db_migration *m) {
 	LOG_INFO("Migrating database schema from v%d to v%d...", m->from_ver, m->to_ver);
 
 	DB_TRY(db_exec_sql(db, "PRAGMA foreign_keys = OFF;"));
-	if (db_exec_sql(db, "BEGIN IMMEDIATE TRANSACTION;") != DB_OK) {
+	if (db_exec_sql(db, "BEGIN IMMEDIATE TRANSACTION;") != CL_OK) {
 		db_exec_sql(db, "PRAGMA foreign_keys = ON;");
-		return DB_ERR;
+		return CL_ERR;
 	}
 
-	if (db_exec_sql(db, m->sql) != DB_OK ||
-	    db_check_foreign_keys(db) != DB_OK ||
-	    db_set_db_version(db, m->to_ver) != DB_OK) {
+	if (db_exec_sql(db, m->sql) != CL_OK ||
+	    db_check_foreign_keys(db) != CL_OK ||
+	    db_set_db_version(db, m->to_ver) != CL_OK) {
 		db_exec_sql(db, "ROLLBACK;");
 		db_exec_sql(db, "PRAGMA foreign_keys = ON;");
-		return DB_ERR;
+		return CL_ERR;
 	}
 
 	DB_TRY(db_exec_sql(db, "COMMIT;"));
 	DB_TRY(db_exec_sql(db, "PRAGMA foreign_keys = ON;"));
-	return DB_OK;
+	return CL_OK;
 }
 
-static db_status_t db_query_int(struct sqlite3 *db, const char *sql, int *out_val) {
+static cl_status_t db_query_int(struct sqlite3 *db, const char *sql, int *out_val) {
 	struct sqlite3_stmt *stmt = NULL;
 	DB_TRY(db_prepare_stmt(db, &stmt, sql));
 
@@ -430,24 +430,24 @@ static db_status_t db_query_int(struct sqlite3 *db, const char *sql, int *out_va
 	}
 	*out_val = sqlite3_column_int(stmt, 0);
 	sqlite3_finalize(stmt);
-	return DB_OK;
+	return CL_OK;
 }
 
-static db_status_t db_ensure_schema(struct sqlite3 *db, db_mode_t mode) {
+static cl_status_t db_ensure_schema(struct sqlite3 *db) {
 	int ver = 0;
 	DB_TRY(db_query_int(db, "PRAGMA user_version;", &ver));
 
 	if (ver > DB_VER) {
 		LOG_ERR("Database version (%d) is newer than supported (%d)", ver, DB_VER);
-		return DB_ERR;
+		return CL_ERR;
 	}
 
-	if (mode == DB_MODE_CLI) {
+	if (sqlite3_db_readonly(db, "main") == 1) {
 		if (ver != DB_VER) {
 			LOG_ERR("Database schema version mismatch (got v%d, expected v%d). Run daemon first.", ver, DB_VER);
-			return DB_ERR;
+			return CL_ERR;
 		}
-		return DB_OK;
+		return CL_OK;
 	}
 
 	/* Brand-new database vs legacy unversioned v0 database */
@@ -457,14 +457,14 @@ static db_status_t db_ensure_schema(struct sqlite3 *db, db_mode_t mode) {
 		if (table_count == 0) {
 			LOG_INFO("Initializing fresh database schema v%d", DB_VER);
 			DB_TRY(db_exec_sql(db, "BEGIN IMMEDIATE TRANSACTION;"));
-			if (db_exec_sql(db, LATEST_SCHEMA_SQL) != DB_OK ||
-			    db_set_db_version(db, DB_VER) != DB_OK) {
+			if (db_exec_sql(db, LATEST_SCHEMA_SQL) != CL_OK ||
+			    db_set_db_version(db, DB_VER) != CL_OK) {
 				db_exec_sql(db, "ROLLBACK;");
-				return DB_ERR;
+				return CL_ERR;
 			}
 			DB_TRY(db_exec_sql(db, "COMMIT;"));
 			DB_TRY(db_exec_sql(db, "PRAGMA foreign_keys = ON;"));
-			return DB_OK;
+			return CL_OK;
 		}
 	}
 
@@ -482,11 +482,11 @@ static db_status_t db_ensure_schema(struct sqlite3 *db, db_mode_t mode) {
 		}
 		if (!stepped) {
 			LOG_ERR("No migration path found from v%d to v%d", ver, DB_VER);
-			return DB_ERR;
+			return CL_ERR;
 		}
 	}
 
 	DB_TRY(db_exec_sql(db, "PRAGMA foreign_keys = ON;"));
-	return DB_OK;
+	return CL_OK;
 }
 

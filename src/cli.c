@@ -15,7 +15,7 @@ struct climate_data {
 
 static void cli_print_data(struct climate_data);
 
-db_status_t db_cli_tail(struct db_context *ctx, const struct cli_args *args) {
+cl_status_t db_cli_tail(struct db_context *ctx, const struct cli_args *args) {
 	const char *sql = "\
 		SELECT c.device_id, l.name, c.temperature, c.humidity, c.timestamp, c.sensor_failed \
 		FROM climate_logs c \
@@ -42,10 +42,10 @@ db_status_t db_cli_tail(struct db_context *ctx, const struct cli_args *args) {
 
 	sqlite3_finalize(stmt);
 	if (rc != SQLITE_DONE) { return db_check_sqlite_rc(ctx->handle, rc); }
-	return DB_OK;
+	return CL_OK;
 }
 
-db_status_t db_cli_print_status(struct db_context *ctx, const struct cli_args *unused) {
+cl_status_t db_cli_print_status(struct db_context *ctx, const struct cli_args *unused) {
 	(void)unused;
 	struct sqlite3_stmt *stmt = NULL;
 	const char *sql =
@@ -66,7 +66,7 @@ db_status_t db_cli_print_status(struct db_context *ctx, const struct cli_args *u
 	LOG_INFO("Records: %d | Failed records: %d | Devices: %d | Locations: %d", record, failed_record, device, location);
 
 	sqlite3_finalize(stmt);
-	return DB_OK;
+	return CL_OK;
 }
 
 void cli_print_data(struct climate_data d) {

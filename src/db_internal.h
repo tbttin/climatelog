@@ -8,8 +8,8 @@
 #include "registry.h"
 
 #define _TRY_IMPL(expr, detail_fmt, ...) do { \
-	db_status_t _s = (expr); \
-	if (_s != DB_OK) { \
+	cl_status_t _s = (expr); \
+	if (_s != CL_OK) { \
 		LOG_DEBUG("  -> at %s:%d (%s)" detail_fmt, __FILE__, __LINE__, __func__, ##__VA_ARGS__); \
 		return _s; \
 	} \
@@ -17,7 +17,7 @@
 
 #define SQL_TRY(db, expr) _TRY_IMPL(db_check_sqlite_rc((db), (expr)), "")
 #define REG_TRY(expr)     _TRY_IMPL(db_check_reg_rc((expr)), "")
-#define DB_TRY(expr)      _TRY_IMPL((expr), " [%s]", db_strstt(_s))
+#define DB_TRY(expr)      _TRY_IMPL((expr), " [%s]", cl_strstt(_s))
 
 struct db_context {
 	struct sqlite3 *handle;
@@ -32,11 +32,10 @@ struct db_context {
 	struct entity_registry *reg;
 };
 
-db_status_t db_check_sqlite_rc(struct sqlite3 *ctx, int rc);
-db_status_t db_check_reg_rc(reg_status_t status);
-db_status_t db_map_reg_rc(reg_status_t rc);
+cl_status_t db_check_sqlite_rc(struct sqlite3 *ctx, int rc);
+cl_status_t db_check_reg_rc(cl_status_t status);
 
-db_status_t db_prepare_stmt(struct sqlite3 *db, struct sqlite3_stmt **stmt, const char *sql);
+cl_status_t db_prepare_stmt(struct sqlite3 *db, struct sqlite3_stmt **stmt, const char *sql);
 
 #endif /* DB_INTERNAL_H_INCLUDED */
 
