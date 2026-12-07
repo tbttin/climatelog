@@ -223,8 +223,9 @@ enum buf_rc dyn_buf_set_at(struct dyn_buf *b, size_t index, const void *elem, si
 }
 
 enum buf_rc dyn_buf_get_at(struct dyn_buf *b, size_t index, void *out_elem, size_t elem_size) {
-	if (index >= b->max_bytes / elem_size) { return BUF_OOB; }
-	if (index >= b->cap_bytes / elem_size) { return BUF_UNSET; }
+	size_t end = (index + 1) * elem_size;
+	if (end > b->max_bytes) { return BUF_OOB; }
+	if (end > b->cap_bytes) { return BUF_UNSET; }
 	return dyn_buf_read(b, index * elem_size, out_elem, elem_size);
 }
 

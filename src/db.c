@@ -104,6 +104,7 @@ static cl_status_t db_reg_parse_and_set_loc(struct entity_registry *reg, struct 
 static cl_status_t db_ensure_schema(struct sqlite3 *db);
 static cl_status_t db_query_int(struct sqlite3 *db, const char *sql, int *out_val);
 static cl_status_t db_apply_migration(struct sqlite3 *db, const struct db_migration *m);
+static cl_status_t db_backup_file(struct sqlite3 *src_db, int current_ver);
 static cl_status_t db_load_table(struct db_context *ctx, const char *sql, row_loader_fn parser);
 static cl_status_t db_register_device(struct db_context *ctx, int device_id);
 static cl_status_t db_register_loc(struct db_context *ctx, reg_id_t id);
@@ -143,6 +144,8 @@ cl_status_t db_init(struct db_context **out_ctx, db_mode_t mode) {
 	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle, "INSERT OR IGNORE INTO climate_logs (device_id, temperature, humidity, timestamp, sensor_failed) VALUES (?, ROUND(?, 1), ROUND(?, 1), ?, ?);", -1, SQLITE_PREPARE_PERSISTENT, &ctx->insert_log_stmt, NULL));
 	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle, "DELETE FROM climate_logs WHERE timestamp < unixepoch('now', ?);", -1, SQLITE_PREPARE_PERSISTENT, &ctx->purge_device_stmt, NULL));
 
+	ctx->last_purge_time = time(NULL);
+
 	LOG_INFO("DB file: %s, batch size: %d, retention time: %s, maximum devices: %d, maximum locations: %d", db_file, db_get_batch_limit(), DB_RETENTION_PERIOD, db_get_max_devices(), db_get_max_locs());
 
 	return CL_OK;
@@ -164,6 +167,7 @@ cl_status_t db_flush(struct db_context *ctx) {
 }
 
 cl_status_t db_ingest_log(struct db_context *ctx, const struct climate_log *log) {
+	if (!log) { return CL_ERR_INVALID_ARG; }
 	cl_status_t status;
 
 	if (!ctx->in_transaction) {
@@ -357,8 +361,15 @@ static cl_status_t db_write_log_batch(struct db_context *ctx, const struct clima
 }
 
 static cl_status_t db_purge_old_logs(struct db_context *ctx) {
-	sqlite3_bind_text(ctx->purge_device_stmt, 1, DB_RETENTION_PERIOD, -1, SQLITE_STATIC);
-	return db_srr(ctx->handle, ctx->purge_device_stmt);
+	time_t now_t = time(NULL);
+	if (now_t - ctx->last_purge_time > 3600) {
+		sqlite3_bind_text(ctx->purge_device_stmt, 1, DB_RETENTION_PERIOD, -1, SQLITE_STATIC);
+		DB_TRY(db_srr(ctx->handle, ctx->purge_device_stmt));
+		ctx->last_purge_time = now_t;
+	} else {
+		LOG_DEBUG("Purging? Not yet! (%ld)", now_t - ctx->last_purge_time);
+	}
+	return CL_OK;
 }
 
 static cl_status_t db_load_tables_from_db(struct db_context *ctx) {
@@ -468,6 +479,11 @@ static cl_status_t db_ensure_schema(struct sqlite3 *db) {
 		}
 	}
 
+	/* Back up existing database once before running any schema migrations */
+	if (ver < DB_VER) {
+		DB_TRY(db_backup_file(db, ver));
+	}
+
 	/* Walk forward through sequential migrations until ver == DB_VER */
 	size_t count = sizeof(MIGRATIONS) / sizeof(MIGRATIONS[0]);
 	while (ver < DB_VER) {
@@ -487,6 +503,41 @@ static cl_status_t db_ensure_schema(struct sqlite3 *db) {
 	}
 
 	DB_TRY(db_exec_sql(db, "PRAGMA foreign_keys = ON;"));
+	return CL_OK;
+}
+
+static cl_status_t db_backup_file(struct sqlite3 *src_db, int current_ver) {
+	const char *db_path = sqlite3_db_filename(src_db, "main");
+	if (!db_path || db_path[0] == '\0') { return CL_OK; } /* Skip in-memory or temp DBs */
+
+	char bak_path[512];
+	int n = snprintf(bak_path, sizeof(bak_path), "%s.v%d.bak", db_path, current_ver);
+	if (n < 0 || (size_t)n >= sizeof(bak_path)) {
+		LOG_ERR("Backup path too long for '%s'", db_path);
+		return CL_ERR_INVALID_ARG;
+	}
+
+	struct sqlite3 *dest_db = NULL;
+	SQL_TRY(dest_db, sqlite3_open_v2(bak_path, &dest_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL));
+
+	sqlite3_backup *bak = sqlite3_backup_init(dest_db, "main", src_db, "main");
+	if (!bak) {
+		cl_status_t err = db_check_sqlite_rc(dest_db, sqlite3_errcode(dest_db));
+		sqlite3_close_v2(dest_db);
+		return err;
+	}
+
+	int rc = sqlite3_backup_step(bak, -1);
+	sqlite3_backup_finish(bak);
+
+	if (rc != SQLITE_DONE) {
+		cl_status_t err = db_check_sqlite_rc(dest_db, rc);
+		sqlite3_close_v2(dest_db);
+		return err;
+	}
+
+	sqlite3_close_v2(dest_db);
+	LOG_INFO("Created pre-migration backup: %s", bak_path);
 	return CL_OK;
 }
 

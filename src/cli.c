@@ -70,8 +70,11 @@ cl_status_t db_cli_print_status(struct db_context *ctx, const struct cli_args *u
 }
 
 void cli_print_data(struct climate_data d) {
-	char time_buf[32];
-	strftime(time_buf, sizeof time_buf, "%Y-%m-%d_%H:%M:%S", localtime(&d.timestamp));
+	char time_buf[32] = "Invalid time";
+	struct tm now = { 0 };
+	if (localtime_r(&d.timestamp, &now) != NULL) {
+		strftime(time_buf, sizeof(time_buf), "%Y-%m-%d_%H:%M:%S", &now);
+	}
 	LOG_INFO("dev_id=%3d, loc=%s, temp=%.1f, humid=%.1f, status=%s, timestamp=%s",
 		 d.device_id, d.location ? d.location : "Unknown", d.temp, d.humid, d.sensor_failed ? "Failed" : "Ok", time_buf);
 }

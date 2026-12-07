@@ -18,6 +18,8 @@ static void cleanup_db_files(const char *path) {
 	unlink(buf);
 	snprintf(buf, sizeof(buf), "%s-shm", path);
 	unlink(buf);
+	snprintf(buf, sizeof(buf), "%s.v0.bak", path);
+	unlink(buf);
 }
 
 static void setup_test_db(const char *path) {
@@ -132,6 +134,10 @@ static void test_v0_to_v2_migration(void) {
 	assert(query_raw_int(path, "SELECT COUNT(*) FROM devices;") == 3);
 	assert(query_raw_int(path, "SELECT COUNT(*) FROM climate_logs;") == 3);
 	assert(query_raw_int(path, "SELECT COUNT(*) FROM pragma_foreign_key_check;") == 0);
+
+	/* Verify pre-migration backup snapshot was created at v0 with all 4 original logs */
+	assert(query_raw_int("/tmp/test_climatelog_migrate.db.v0.bak", "PRAGMA user_version;") == 0);
+	assert(query_raw_int("/tmp/test_climatelog_migrate.db.v0.bak", "SELECT COUNT(*) FROM climate_logs;") == 4);
 
 	/* Verify CLI read queries work seamlessly on migrated DB */
 	struct cli_args args = { .num = 5 };

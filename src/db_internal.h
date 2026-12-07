@@ -28,6 +28,7 @@ struct db_context {
 
 	bool in_transaction;
 	int batch_count;
+	time_t last_purge_time;
 
 	struct entity_registry *reg;
 };
