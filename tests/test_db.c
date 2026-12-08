@@ -20,6 +20,8 @@ static void cleanup_db_files(const char *path) {
 	unlink(buf);
 	snprintf(buf, sizeof(buf), "%s.v0.bak", path);
 	unlink(buf);
+	snprintf(buf, sizeof(buf), "%s.v2.bak", path);
+	unlink(buf);
 }
 
 static void setup_test_db(const char *path) {
@@ -68,9 +70,9 @@ static void test_fresh_init_and_cli_guards(void) {
 	db_close(ctx);
 	ctx = NULL;
 
-	assert(query_raw_int(path, "PRAGMA user_version;") == 2);
+	assert(query_raw_int(path, "PRAGMA user_version;") == 3);
 	assert(query_raw_int(path,
-		"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('locations','devices','climate_logs');") == 3);
+		"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('locations','devices','climate_logs','climate_hourly');") == 4);
 
 	/* 3. CLI mode succeeds on initialized v2 DB */
 	assert(db_init(&ctx, DB_MODE_CLI) == CL_OK);
@@ -129,7 +131,7 @@ static void test_v0_to_v2_migration(void) {
 	assert(db_init(&ctx, DB_MODE_DAEMON) == CL_OK);
 
 	/* Verify version bumped, locations deduplicated ('LAB_A' + 'UNKNOWN'), and orphan log dropped */
-	assert(query_raw_int(path, "PRAGMA user_version;") == 2);
+	assert(query_raw_int(path, "PRAGMA user_version;") == 3);
 	assert(query_raw_int(path, "SELECT COUNT(*) FROM locations;") == 2);
 	assert(query_raw_int(path, "SELECT COUNT(*) FROM devices;") == 3);
 	assert(query_raw_int(path, "SELECT COUNT(*) FROM climate_logs;") == 3);
@@ -250,19 +252,31 @@ static void test_retention_purge(void) {
 	assert(db_init(&ctx, DB_MODE_DAEMON) == CL_OK);
 
 	time_t now = time(NULL);
+	/* Snap to the start of an hour 45 days ago so both old logs land in the exact same hour_ts bucket */
+	time_t old_hour = ((now - (45 * 86400)) / 3600) * 3600;
 
-	/* 1st log: 45 days old (exceeds DB_RETENTION_PERIOD = "-30 days") */
-	struct climate_log old_log = {
+	/* 1st log: 45 days old valid reading */
+	struct climate_log old_valid = {
 		.device_id = 1,
 		.temp = 20.0,
 		.humid = 50.0,
-		.timestamp = now - (45 * 86400),
+		.timestamp = old_hour + 10,
 		.sensor_failed = false,
 	};
-	assert(db_ingest_log(ctx, &old_log) == CL_OK);
+	assert(db_ingest_log(ctx, &old_valid) == CL_OK);
 
-	/* Fill remaining slots up to DB_BATCH_LIMIT with current timestamps to trigger purge */
-	for (int i = 1; i != DB_BATCH_LIMIT; i++) {
+	/* 2nd log: 45 days old sensor fault (must increment fault_cnt without skewing averages) */
+	struct climate_log old_fault = {
+		.device_id = 1,
+		.temp = 99.0,
+		.humid = 99.0,
+		.timestamp = old_hour + 20,
+		.sensor_failed = true,
+	};
+	assert(db_ingest_log(ctx, &old_fault) == CL_OK);
+
+	/* Fill remaining slots up to DB_BATCH_LIMIT with current timestamps to trigger flush + purge */
+	for (int i = 2; i != DB_BATCH_LIMIT; i++) {
 		struct climate_log fresh_log = {
 			.device_id = 1,
 			.temp = 22.0,
@@ -275,8 +289,15 @@ static void test_retention_purge(void) {
 
 	db_close(ctx);
 
-	/* The 45-day-old record must be purged, leaving only the (DB_BATCH_LIMIT - 1) fresh logs */
-	assert(query_raw_int(path, "SELECT COUNT(*) FROM climate_logs;") == DB_BATCH_LIMIT - 1);
+	/* Only the (DB_BATCH_LIMIT - 2) fresh logs should remain in climate_logs */
+	assert(query_raw_int(path, "SELECT COUNT(*) FROM climate_logs;") == DB_BATCH_LIMIT - 2);
+
+	/* Both 45-day-old logs must be rolled up into 1 hourly bucket with fault excluded from averages */
+	assert(query_raw_int(path, "SELECT COUNT(*) FROM climate_hourly;") == 1);
+	assert(query_raw_int(path, "SELECT sample_cnt FROM climate_hourly;") == 2);
+	assert(query_raw_int(path, "SELECT fault_cnt FROM climate_hourly;") == 1);
+	assert(query_raw_int(path, "SELECT CAST(avg_temp * 10 AS INT) FROM climate_hourly;") == 200);
+	assert(query_raw_int(path, "SELECT CAST(avg_humid * 10 AS INT) FROM climate_hourly;") == 500);
 
 	cleanup_db_files(path);
 }

@@ -43,7 +43,6 @@ static const char MIGRATE_V0_TO_V2_SQL[] =
 	"CREATE INDEX idx_logs_dev_ts ON climate_logs (device_id, timestamp);"
 	"CREATE INDEX idx_logs_timestamp ON climate_logs (timestamp);";
 
-
 static const char MIGRATE_V2_TO_V3_SQL[] =
 	"CREATE TABLE locations_new ("
 	"  id   INTEGER PRIMARY KEY,"
@@ -78,17 +77,7 @@ static const char MIGRATE_V2_TO_V3_SQL[] =
 	"  fault_cnt  INTEGER NOT NULL CHECK(fault_cnt >= 0),"
 	"  PRIMARY KEY (device_id, hour_ts),"
 	"  FOREIGN KEY (device_id) REFERENCES devices(hardware_id) ON UPDATE CASCADE ON DELETE CASCADE"
-	") STRICT, WITHOUT ROWID;"
-	"CREATE TABLE device_stats ("
-	"  device_id  INTEGER PRIMARY KEY,"
-	"  sample_cnt INTEGER NOT NULL DEFAULT 0,"
-	"  temp_mean  REAL    NOT NULL DEFAULT 0.0,"
-	"  temp_m2    REAL    NOT NULL DEFAULT 0.0,"
-	"  humid_mean REAL    NOT NULL DEFAULT 0.0,"
-	"  humid_m2   REAL    NOT NULL DEFAULT 0.0,"
-	"  updated_at INTEGER NOT NULL,"
-	"  FOREIGN KEY (device_id) REFERENCES devices(hardware_id) ON UPDATE CASCADE ON DELETE CASCADE"
-	") STRICT;";
+	") STRICT, WITHOUT ROWID;";
 
 static const struct db_migration MIGRATIONS[] = {
 	{ .from_ver = 0, .to_ver = 2, .sql = MIGRATE_V0_TO_V2_SQL },
@@ -130,17 +119,7 @@ static const char LATEST_SCHEMA_SQL[] =
 	"  fault_cnt  INTEGER NOT NULL CHECK(fault_cnt >= 0),"
 	"  PRIMARY KEY (device_id, hour_ts),"
 	"  FOREIGN KEY (device_id) REFERENCES devices(hardware_id) ON UPDATE CASCADE ON DELETE CASCADE"
-	") STRICT, WITHOUT ROWID;"
-	"CREATE TABLE device_stats ("
-	"  device_id  INTEGER PRIMARY KEY,"
-	"  sample_cnt INTEGER NOT NULL DEFAULT 0,"
-	"  temp_mean  REAL    NOT NULL DEFAULT 0.0,"
-	"  temp_m2    REAL    NOT NULL DEFAULT 0.0,"
-	"  humid_mean REAL    NOT NULL DEFAULT 0.0,"
-	"  humid_m2   REAL    NOT NULL DEFAULT 0.0,"
-	"  updated_at INTEGER NOT NULL,"
-	"  FOREIGN KEY (device_id) REFERENCES devices(hardware_id) ON UPDATE CASCADE ON DELETE CASCADE"
-	") STRICT;";
+	") STRICT, WITHOUT ROWID;";
 
 static const int DB_VER = 3;
 

@@ -67,12 +67,60 @@ cl_status_t db_init(struct db_context **out_ctx, db_mode_t mode) {
 
 	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle, "INSERT INTO locations VALUES (?, ?);", -1, SQLITE_PREPARE_PERSISTENT, &ctx->insert_location_stmt, NULL));
 	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle, "INSERT INTO devices VALUES (?, ?);", -1, SQLITE_PREPARE_PERSISTENT, &ctx->insert_device_stmt, NULL));
-	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle, "INSERT OR IGNORE INTO climate_logs (device_id, temperature, humidity, timestamp, sensor_failed) VALUES (?, ROUND(?, 1), ROUND(?, 1), ?, ?);", -1, SQLITE_PREPARE_PERSISTENT, &ctx->insert_log_stmt, NULL));
-	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle, "DELETE FROM climate_logs WHERE timestamp < unixepoch('now', ?);", -1, SQLITE_PREPARE_PERSISTENT, &ctx->purge_device_stmt, NULL));
+	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle,
+						"INSERT OR IGNORE INTO climate_logs (device_id, temperature, humidity, timestamp, sensor_failed) \
+						 VALUES (?, ROUND(?, 1), ROUND(?, 1), ?, ?);",
+						 -1, SQLITE_PREPARE_PERSISTENT, &ctx->insert_log_stmt, NULL));
+	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle,
+		"INSERT INTO climate_hourly ("
+		"  device_id, hour_ts, min_temp, max_temp, avg_temp, "
+		"  min_humid, max_humid, avg_humid, sample_cnt, fault_cnt"
+		") "
+		"SELECT "
+		"  device_id, "
+		"  (timestamp / 3600) * 3600 AS hour_ts, "
+		"  MIN(CASE WHEN sensor_failed = 0 THEN temperature END), "
+		"  MAX(CASE WHEN sensor_failed = 0 THEN temperature END), "
+		"  AVG(CASE WHEN sensor_failed = 0 THEN temperature END), "
+		"  MIN(CASE WHEN sensor_failed = 0 THEN humidity END), "
+		"  MAX(CASE WHEN sensor_failed = 0 THEN humidity END), "
+		"  AVG(CASE WHEN sensor_failed = 0 THEN humidity END), "
+		"  COUNT(*), "
+		"  SUM(sensor_failed) "
+		"FROM climate_logs "
+		"WHERE timestamp < ?1 "
+		"GROUP BY device_id, hour_ts "
+		"ON CONFLICT(device_id, hour_ts) DO UPDATE SET "
+		"  min_temp   = COALESCE(MIN(climate_hourly.min_temp, excluded.min_temp), climate_hourly.min_temp, excluded.min_temp), "
+		"  max_temp   = COALESCE(MAX(climate_hourly.max_temp, excluded.max_temp), climate_hourly.max_temp, excluded.max_temp), "
+		"  avg_temp   = CASE "
+		"    WHEN excluded.avg_temp IS NULL THEN climate_hourly.avg_temp "
+		"    WHEN climate_hourly.avg_temp IS NULL THEN excluded.avg_temp "
+		"    ELSE ((climate_hourly.avg_temp * (climate_hourly.sample_cnt - climate_hourly.fault_cnt)) + "
+		"          (excluded.avg_temp * (excluded.sample_cnt - excluded.fault_cnt))) / "
+		"         ((climate_hourly.sample_cnt - climate_hourly.fault_cnt) + (excluded.sample_cnt - excluded.fault_cnt)) "
+		"  END, "
+		"  min_humid  = COALESCE(MIN(climate_hourly.min_humid, excluded.min_humid), climate_hourly.min_humid, excluded.min_humid), "
+		"  max_humid  = COALESCE(MAX(climate_hourly.max_humid, excluded.max_humid), climate_hourly.max_humid, excluded.max_humid), "
+		"  avg_humid  = CASE "
+		"    WHEN excluded.avg_humid IS NULL THEN climate_hourly.avg_humid "
+		"    WHEN climate_hourly.avg_humid IS NULL THEN excluded.avg_humid "
+		"    ELSE ((climate_hourly.avg_humid * (climate_hourly.sample_cnt - climate_hourly.fault_cnt)) + "
+		"          (excluded.avg_humid * (excluded.sample_cnt - excluded.fault_cnt))) / "
+		"         ((climate_hourly.sample_cnt - climate_hourly.fault_cnt) + (excluded.sample_cnt - excluded.fault_cnt)) "
+		"  END, "
+		"  sample_cnt = climate_hourly.sample_cnt + excluded.sample_cnt, "
+		"  fault_cnt  = climate_hourly.fault_cnt + excluded.fault_cnt;",
+		-1, SQLITE_PREPARE_PERSISTENT, &ctx->rollup_hourly_stmt, NULL));
 
-	ctx->last_purge_time = time(NULL);
+	SQL_TRY(ctx->handle, sqlite3_prepare_v3(ctx->handle,
+						"DELETE FROM climate_logs WHERE timestamp < ?1;",
+						-1, SQLITE_PREPARE_PERSISTENT, &ctx->purge_device_stmt, NULL));
 
-	LOG_INFO("DB file: %s, batch size: %d, retention time: %s, maximum devices: %d, maximum locations: %d", db_file, db_get_batch_limit(), DB_RETENTION_PERIOD, db_get_max_devices(), db_get_max_locs());
+	ctx->last_purge_time = 0;
+
+	LOG_INFO("DB file: %s, batch size: %d, retention time: %s, maximum devices: %d, maximum locations: %d",
+		 db_file, db_get_batch_limit(), DB_RETENTION_PERIOD, db_get_max_devices(), db_get_max_locs());
 
 	return CL_OK;
 }
@@ -140,6 +188,7 @@ void db_close(struct db_context *ctx) {
 	sqlite3_finalize(ctx->insert_log_stmt);
 	sqlite3_finalize(ctx->insert_device_stmt);
 	sqlite3_finalize(ctx->insert_location_stmt);
+	sqlite3_finalize(ctx->rollup_hourly_stmt);
 	sqlite3_finalize(ctx->purge_device_stmt);
 	if (ctx->handle && sqlite3_db_readonly(ctx->handle, "main") == 0) {
 		sqlite3_exec(ctx->handle, "PRAGMA optimize;", NULL, NULL, NULL);
@@ -278,13 +327,38 @@ static cl_status_t db_write_log_batch(struct db_context *ctx, const struct clima
 
 static cl_status_t db_purge_old_logs(struct db_context *ctx) {
 	time_t now_t = time(NULL);
-	if (now_t - ctx->last_purge_time > 3600) {
-		sqlite3_bind_text(ctx->purge_device_stmt, 1, DB_RETENTION_PERIOD, -1, SQLITE_STATIC);
-		DB_TRY(db_srr(ctx->handle, ctx->purge_device_stmt));
-		ctx->last_purge_time = now_t;
-	} else {
+	if (now_t - ctx->last_purge_time <= 3600) {
 		LOG_DEBUG("Purging? Not yet! (%ld)", now_t - ctx->last_purge_time);
+		return CL_OK;
 	}
+
+	struct sqlite3_stmt *cutoff_stmt = NULL;
+	DB_TRY(db_prepare_stmt(ctx->handle, &cutoff_stmt, "SELECT unixepoch('now', ?1);"));
+	sqlite3_bind_text(cutoff_stmt, 1, DB_RETENTION_PERIOD, -1, SQLITE_STATIC);
+	int rc = sqlite3_step(cutoff_stmt);
+	if (rc != SQLITE_ROW) {
+		sqlite3_finalize(cutoff_stmt);
+		return db_check_sqlite_rc(ctx->handle, rc);
+	}
+	sqlite3_int64 cutoff_ts = sqlite3_column_int64(cutoff_stmt, 0);
+	sqlite3_finalize(cutoff_stmt);
+
+	DB_TRY(db_exec_sql(ctx->handle, "BEGIN IMMEDIATE TRANSACTION;"));
+
+	sqlite3_bind_int64(ctx->rollup_hourly_stmt, 1, cutoff_ts);
+	if (db_srr(ctx->handle, ctx->rollup_hourly_stmt) != CL_OK) {
+		db_exec_sql(ctx->handle, "ROLLBACK;");
+		return CL_ERR;
+	}
+
+	sqlite3_bind_int64(ctx->purge_device_stmt, 1, cutoff_ts);
+	if (db_srr(ctx->handle, ctx->purge_device_stmt) != CL_OK) {
+		db_exec_sql(ctx->handle, "ROLLBACK;");
+		return CL_ERR;
+	}
+
+	DB_TRY(db_exec_sql(ctx->handle, "COMMIT;"));
+	ctx->last_purge_time = now_t;
 	return CL_OK;
 }
 

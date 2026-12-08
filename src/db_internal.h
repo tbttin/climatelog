@@ -25,6 +25,7 @@ struct db_context {
 	struct sqlite3_stmt *insert_log_stmt;
 	struct sqlite3_stmt *insert_device_stmt;
 	struct sqlite3_stmt *insert_location_stmt;
+	struct sqlite3_stmt *rollup_hourly_stmt;
 	struct sqlite3_stmt *purge_device_stmt;
 
 	bool in_transaction;
